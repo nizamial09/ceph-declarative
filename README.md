@@ -1,0 +1,155 @@
+# cephdecl
+
+`cephdecl` is a standalone Go CLI for declarative Ceph deployment. It parses YAML
+manifests, idempotently bootstraps a cluster with `cephadm`, pushes batched orchestrator
+specs (hosts and services) over a native `librados` connection, and blocks at a readiness
+gate until the cluster converges. `apply` runs a fast synchronous pre-flight (manifest
+validation, FSID guards, lock acquisition) and then detaches a background worker by
+default; `cephdecl status` reports on that run.
+
+## Prerequisites
+
+Building links against `librados` through cgo, so `CGO_ENABLED=1` and the librados headers
+are required.
+
+Build host (Fedora/RHEL):
+
+```sh
+sudo dnf install -y golang gcc librados-devel rpm-build
+```
+
+- Go 1.26+ (per `go.mod`), `gcc`, and `librados-devel` to build.
+- `rpm-build` only if you build RPMs (see below).
+
+Runtime host (Fedora/RHEL):
+
+```sh
+sudo dnf install -y cephadm librados2
+```
+
+- `cephadm` on `PATH` (invoked for bootstrap).
+- `librados2` (provides `librados.so.2`, linked at runtime).
+- Run as `root`; the bootstrap host needs working SSH to every managed host (configure the
+  SSH user/keys via `bootstrap_options` in the manifest).
+
+## Build & Test
+
+```sh
+make build                            # -> bin/cephdecl
+CGO_ENABLED=1 go test -race ./...     # full test suite
+CGO_ENABLED=1 go vet ./...
+gofmt -l .                            # formatting check (no output = clean)
+```
+
+`make build` injects version metadata via `-ldflags` (derived from git when present,
+otherwise `0.1.0`/`unknown`). Inspect it with `bin/cephdecl version`.
+
+## Usage
+
+A minimal manifest declares one `ClusterSpec` (with an `fsid`) and any number of native
+cephadm `service_type` documents in the same file or directory:
+
+```yaml
+---
+kind: ClusterSpec
+spec:
+  fsid: "588a44b8-db80-4573-820f-b2f4c4d0268a"
+  image: "quay.io/ceph/ceph:v19.2.0"
+  bootstrap_host:
+    hostname: "ceph-01"
+    mon_ip: "192.168.122.50"
+  network:
+    public_network: "192.168.122.0/24"
+---
+service_type: host
+hostname: "ceph-02"
+addr: "192.168.122.51"
+labels: ["_admin", "osd"]
+---
+service_type: osd
+service_id: "default_drive_group"
+placement:
+  host_pattern: '*'
+spec:
+  data_devices:
+    all: true
+```
+
+Apply it (background by default), then watch the run:
+
+```sh
+# Detached apply: validates, acquires the per-FSID lock, spawns a worker, returns.
+cephdecl apply -f manifest.yaml
+
+# Run inline instead of detaching.
+cephdecl apply -f manifest.yaml --foreground
+
+# A directory applies every .yaml/.yml document it contains.
+cephdecl apply -f ./manifests/
+
+# Tunables (defaults shown).
+cephdecl apply -f manifest.yaml \
+  --config /etc/ceph/ceph.conf \
+  --keyring /etc/ceph/ceph.client.admin.keyring \
+  --min-osds -1 \
+  --host-batch-size 25 \
+  --timeout 15m \
+  --log-format text   # or json
+```
+
+Check on the run (defaults to the most recent FSID):
+
+```sh
+cephdecl status                       # one-shot summary
+cephdecl status --watch               # or -w: live-refreshing; exit 0 ok / 1 failed
+cephdecl status --services            # aligned table of all services
+cephdecl status --json                # single machine-readable JSON document
+cephdecl status --events 25           # show more recent events
+cephdecl status --logs --follow       # raw cephadm bootstrap.log, tail -f style
+cephdecl status --logs --tail 100     # last 100 lines of the bootstrap log
+
+# Target a specific cluster explicitly.
+cephdecl status --fsid 588a44b8-db80-4573-820f-b2f4c4d0268a
+cephdecl status --manifest manifest.yaml   # resolve the FSID from a manifest
+
+cephdecl version                      # build + Go + librados versions (also --version)
+```
+
+Per-run state lives under `/var/lib/cephdecl/runs/<fsid>/`: the atomic `state.json`,
+`events.jsonl`, the raw `bootstrap.log`, the `apply.lock` flock held for the worker's life,
+and `worker.stderr`. Override the root with `--state-dir DIR` on both `apply` and `status`.
+
+## RPM Packaging
+
+The build is reproducible and offline: `make dist` stages a clean copy of the tree, runs
+`go mod vendor` inside it, and writes a tarball; the RPM `%build` compiles strictly from the
+vendored sources (PIE, trimmed, no network).
+
+```sh
+make dist      # -> dist/cephdecl-<version>.tar.gz (vendored)
+make srpm      # -> dist/rpmbuild/SRPMS/cephdecl-<version>-<release>.src.rpm
+make rpm       # -> dist/rpmbuild/RPMS/<arch>/cephdecl-<version>-<release>.<arch>.rpm
+```
+
+Version and release are derived automatically (version from git, release `1`), and both are
+overridable. A leading `v` is stripped and a pre-release tag is normalized to RPM tilde form
+(`v0.2.0-rc1` becomes `0.2.0~rc1`):
+
+```sh
+make rpm VERSION=v0.2.0-rc1 RPM_RELEASE=2
+```
+
+Install and verify on a target host:
+
+```sh
+sudo dnf install -y ./dist/rpmbuild/RPMS/x86_64/cephdecl-*.x86_64.rpm
+cephdecl version
+
+# Inspect the package metadata without installing.
+rpm -qp --requires ./dist/rpmbuild/RPMS/x86_64/cephdecl-*.x86_64.rpm   # cephadm, librados.so.2
+rpm -qp --list     ./dist/rpmbuild/RPMS/x86_64/cephdecl-*.x86_64.rpm   # /usr/bin/cephdecl, tmpfiles.d
+```
+
+The package installs `/usr/bin/cephdecl` and a tmpfiles config
+(`/usr/lib/tmpfiles.d/cephdecl.conf`) that creates `/var/lib/cephdecl` (`0700`) on install;
+`cephadm` and `librados.so.2` are declared as runtime dependencies.

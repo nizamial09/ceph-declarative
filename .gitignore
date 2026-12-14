@@ -1,0 +1,31 @@
+# Build output
+/bin/
+
+# Packaging / distribution artifacts
+/dist/
+
+# Vendored dependencies (vendored on demand for offline RPM builds)
+/vendor/
+
+# Go test & coverage artifacts
+*.test
+*.out
+coverage.*
+cpu.prof
+mem.prof
+
+# Local run state (default root is /var/lib/cephdecl; ignore any local dirs)
+/var/
+state-dir/
+*.state/
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS cruft
+.DS_Store
+Thumbs.db

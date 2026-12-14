@@ -1,0 +1,29 @@
+ceph-node:
+  image: fedora44
+  memory: 2048
+  numcpus: 2
+  disks:
+    - size: 10
+    - size: 10
+  files:
+    - path: /root/.ssh/id_ed25519
+      origin: ~/.ssh/id_ed25519
+      mode: 600
+    - path: /root/.ssh/id_ed25519.pub
+      origin: ~/.ssh/id_ed25519.pub
+      mode: 644
+    - path: /usr/local/bin/cephdecl
+      origin: ./bin/cephdecl
+      mode: 755
+  cmds:
+    - sed -i '/Please login as the user/d' /root/.ssh/authorized_keys 2>/dev/null || true
+    - cat /root/.ssh/id_ed25519.pub >> /root/.ssh/authorized_keys
+    - chmod 700 /root/.ssh && chmod 600 /root/.ssh/id_ed25519 /root/.ssh/authorized_keys
+    - restorecon -Rv /root/.ssh
+    - echo 'PermitRootLogin prohibit-password' > /etc/ssh/sshd_config.d/00-ceph-root.conf
+    - systemctl reload sshd
+    - dnf install -y librados-devel
+    - CEPH_RELEASE=umbrella
+    - curl --silent --remote-name --location https://download.ceph.com/rpm-${CEPH_RELEASE}/el9/noarch/cephadm
+    - chmod +x cephadm
+    - mv cephadm /usr/local/bin/cephadm

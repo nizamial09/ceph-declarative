@@ -1,0 +1,41 @@
+---
+kind: ClusterSpec
+spec:
+  fsid: "588a44b8-db80-4573-820f-b2f4c4d0268a"
+  image: "quay.io/ceph/ceph:v21.2.0"
+  bootstrap_host:
+    hostname: "ceph"
+    mon_ip: "192.168.122.59"
+  network:
+    public_network: "192.168.122.0/24"
+  bootstrap_options:
+    skip_monitoring_stack: true
+    single_host_defaults: true
+    initial_dashboard_password: "password"
+    ssh_user: "root"
+    ssh_private_key: "/root/.ssh/id_ed25519"
+    ssh_public_key: "/root/.ssh/id_ed25519.pub"
+  config:
+    global:
+      osd_pool_default_size: "1"
+      osd_pool_default_min_size: "1"
+    mon:
+      mon_allow_pool_size_one: "true"
+---
+service_type: host
+hostname: "ceph2"
+addr: "192.168.122.11"
+labels: ["_admin", "osd", "rgw"]
+---
+service_type: osd
+service_id: "default_drive_group"
+placement:
+  host_pattern: '*'
+spec:
+  data_devices:
+    all: true
+---
+service_type: rgw
+service_id: "foo"
+placement:
+  count: 1
