@@ -5,7 +5,7 @@ spec:
   image: "quay.io/ceph/ceph:v21.2.0"
   bootstrap_host:
     hostname: "ceph"
-    mon_ip: "192.168.122.54"
+    mon_ip: "192.168.122.93"
   network:
     public_network: "192.168.122.0/24"
   bootstrap_options:
@@ -73,19 +73,13 @@ spec:
   display_name: "analytics-reader"
   account_id: "RGW00000000000000001"
   account_root: false
-  max_buckets: 0
+  max_buckets: 100
 ---
 kind: RGWBucket
 spec:
   name: "app-uploads"
   owner: "user1"
   service_id: "foo"
----
-# Bucket associated with a regular account user
-kind: RGWBucket
-spec:
-  name: "acc-bkt"
-  owner: "analytics-reader"
 ---
 # Bucket associated with root account user
 kind: RGWBucket
