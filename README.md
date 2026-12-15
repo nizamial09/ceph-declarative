@@ -97,6 +97,31 @@ spec:
   service_id: "foo"          # optional: target rgw.<service_id>
 ```
 
+For RGW IAM accounts, declare the account with `RGWAccount` and its members with
+`RGWAccountUser` in the same manifest. `cephdecl` reconciles accounts before their users, keeps
+an account's `tenant` immutable, and never moves a user between accounts. An `RGWAccountUser`
+may also reference an `account_id` for an account that already exists on the cluster:
+
+```yaml
+---
+kind: RGWAccount
+spec:
+  id: "RGW00000000000000001"           # "RGW" + 17 digits
+  name: "analytics"
+  email: "analytics@example.com"       # optional; globally unique across accounts
+  tenant: ""                           # optional; immutable once created
+  max_users: 100                       # optional limits (nil = default, -1 = unlimited)
+---
+kind: RGWAccountUser
+spec:
+  uid: "acct-root"
+  display_name: "acct-root"            # IAM UserName: ^[A-Za-z0-9_+=,.@-]+$ (no spaces)
+  account_id: "RGW00000000000000001"   # must match an existing or declared account
+  account_root: true                   # false/omitted = non-root IAM user
+  tenant: ""                           # optional; must match the account's tenant
+  # email / max_buckets / suspended / caps / generate_key / service_id as for RGWUser
+```
+
 RGW access/secret keys are held in memory only — never logged, returned in errors, or written
 to run state.
 

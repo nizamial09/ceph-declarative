@@ -50,3 +50,27 @@ spec:
   caps: "buckets=read;usage=read"
   generate_key: true
   service_id: "foo"  # Optional. Target rgw.<service_id>; omit on single-RGW clusters.
+---
+kind: RGWAccount
+spec:
+  id: "RGW00000000000000001"
+  name: "analytics"
+  email: "analytics-acct@example.com"
+  max_users: 50
+  max_buckets: 500
+---
+kind: RGWAccountUser
+spec:
+  uid: "analytics-root"
+  display_name: "analytics-root"
+  account_id: "RGW00000000000000001"
+  account_root: true
+  email: "analytics-root@example.com"
+---
+kind: RGWAccountUser
+spec:
+  uid: "analytics-reader"
+  display_name: "analytics-reader"
+  account_id: "RGW00000000000000001"
+  account_root: false
+  max_buckets: 0

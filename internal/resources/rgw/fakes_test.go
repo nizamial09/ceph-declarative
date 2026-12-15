@@ -108,14 +108,20 @@ func (f *fakeRunner) RunCephTool(ctx context.Context, tool string, args ...strin
 // fakeAdminClient is a configurable rgwAdminClient recording calls so reconciliation can be
 // asserted without a live RGW.
 type fakeAdminClient struct {
-	getUser   func(uid string) (admin.User, error)
-	createErr error
-	modifyErr error
-	addCapErr error
-	created   []admin.User
-	modified  []admin.User
-	addedCaps []string
-	getCalls  int
+	getUser          func(uid string) (admin.User, error)
+	getAccount       func(accountID string) (admin.Account, error)
+	createErr        error
+	modifyErr        error
+	addCapErr        error
+	createAccountErr error
+	modifyAccountErr error
+	created          []admin.User
+	modified         []admin.User
+	addedCaps        []string
+	getCalls         int
+	accountGets      []string
+	createdAccounts  []admin.Account
+	modifiedAccounts []admin.Account
 }
 
 func (f *fakeAdminClient) GetUser(_ context.Context, user admin.User) (admin.User, error) {
@@ -124,6 +130,30 @@ func (f *fakeAdminClient) GetUser(_ context.Context, user admin.User) (admin.Use
 		return f.getUser(user.ID)
 	}
 	return admin.User{}, admin.ErrNoSuchUser
+}
+
+func (f *fakeAdminClient) GetAccount(_ context.Context, accountID string) (admin.Account, error) {
+	f.accountGets = append(f.accountGets, accountID)
+	if f.getAccount != nil {
+		return f.getAccount(accountID)
+	}
+	return admin.Account{ID: accountID}, nil
+}
+
+func (f *fakeAdminClient) CreateAccount(_ context.Context, account admin.Account) (admin.Account, error) {
+	if f.createAccountErr != nil {
+		return admin.Account{}, f.createAccountErr
+	}
+	f.createdAccounts = append(f.createdAccounts, account)
+	return account, nil
+}
+
+func (f *fakeAdminClient) ModifyAccount(_ context.Context, account admin.Account) (admin.Account, error) {
+	if f.modifyAccountErr != nil {
+		return admin.Account{}, f.modifyAccountErr
+	}
+	f.modifiedAccounts = append(f.modifiedAccounts, account)
+	return account, nil
 }
 
 func (f *fakeAdminClient) CreateUser(_ context.Context, user admin.User) (admin.User, error) {

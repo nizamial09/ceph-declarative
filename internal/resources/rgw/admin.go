@@ -36,7 +36,22 @@ type rgwAdminClient interface {
 	CreateUser(ctx context.Context, user admin.User) (admin.User, error)
 	ModifyUser(ctx context.Context, user admin.User) (admin.User, error)
 	AddUserCap(ctx context.Context, uid, caps string) ([]admin.UserCapSpec, error)
+	GetAccount(ctx context.Context, accountID string) (admin.Account, error)
+	CreateAccount(ctx context.Context, account admin.Account) (admin.Account, error)
+	ModifyAccount(ctx context.Context, account admin.Account) (admin.Account, error)
 }
+
+// adminCaps is the capability set granted to cephdecl-admin on creation. It includes
+// accounts=* so account (IAM) users can be reconciled; existing admins created before account
+// support are upgraded in place (see resolveAdminCredentials).
+const adminCaps = "users=*;buckets=*;metadata=*;usage=*;zone=*;info=*;accounts=*"
+
+// accountsCapType is the capability type that must be present for account Admin Ops.
+const accountsCapType = "accounts"
+
+// adminRunner runs one `rgw admin`-style invocation (user info/create, caps add) over a single
+// transport — either the mgr/rgw module or the radosgw-admin fallback.
+type adminRunner func(params []string) ([]byte, error)
 
 // adminCredentials holds the in-memory access/secret key pair for the cephdecl-admin system
 // user. It never leaves this process and is never logged, serialized, or put in an error.
@@ -45,62 +60,93 @@ type adminCredentials struct {
 	secretKey string
 }
 
-// rgwKeyParse is the minimal shape of radosgw-admin / `rgw admin` user JSON needed to read
-// the first key pair. Only keys are decoded; nothing here is logged.
-type rgwKeyParse struct {
+// capEntry is one capability ("type":"perm") in a user-info response.
+type capEntry struct {
+	Type string `json:"type"`
+	Perm string `json:"perm"`
+}
+
+// rgwUserInfoParse is the minimal shape of radosgw-admin / `rgw admin` user JSON the provider
+// reads: the first key pair and the capability list. Only these are decoded; nothing is logged.
+type rgwUserInfoParse struct {
 	Keys []struct {
 		AccessKey string `json:"access_key"`
 		SecretKey string `json:"secret_key"`
 	} `json:"keys"`
+	Caps []capEntry `json:"caps"`
 }
 
-// bootstrapAdminCredentials ensures the cephdecl-admin system user exists and returns its key
-// pair. The primary path drives the mgr/rgw module over the live librados connection; if that
-// module is unavailable (unsupported command), it falls back to `radosgw-admin` via the host
-// command runner (cephadm shell). Credentials are parsed strictly in memory.
+// bootstrapAdminCredentials ensures the cephdecl-admin system user exists (with accounts=*) and
+// returns its key pair. The primary path drives the mgr/rgw module over the live librados
+// connection; if that module is unavailable (unsupported command), it falls back to
+// `radosgw-admin` via the host command runner (cephadm shell). Credentials are parsed strictly
+// in memory. An admin created by an earlier version without the accounts cap is upgraded in
+// place so existing clusters gain account support seamlessly.
 func bootstrapAdminCredentials(ctx context.Context, commander clusterCommander, runner clients.CommandRunner) (adminCredentials, error) {
 	// Best-effort: enable the mgr/rgw module so `rgw admin` is dispatchable. Already-enabled
 	// is success; genuine failures fall through to the radosgw-admin path below.
 	_ = enableRGWModule(commander)
 
-	infoArgs := []string{"user", "info", "--uid", adminUID}
-	createArgs := []string{
-		"user", "create",
-		"--uid", adminUID,
-		"--display-name", "cephdecl Admin",
-		"--system",
-		"--caps", "users=*;buckets=*;metadata=*;usage=*;zone=*;info=*",
+	mgrRunner := func(params []string) ([]byte, error) { return runRGWAdminViaMgr(commander, params) }
+	creds, err := resolveAdminCredentials(mgrRunner)
+	if err == nil {
+		return creds, nil
 	}
-
-	// --- Primary path: mgr/rgw `rgw admin` ---
-	output, err := runRGWAdminViaMgr(commander, infoArgs)
-	switch {
-	case err == nil:
-		return parseAdminCredentials(output)
-	case isUserNotFound(err):
-		created, createErr := runRGWAdminViaMgr(commander, createArgs)
-		if createErr != nil {
-			return adminCredentials{}, fmt.Errorf("failed to create %s system user via mgr/rgw: %w", adminUID, scrubError(createErr))
-		}
-		return parseAdminCredentials(created)
-	case !isUnsupportedCommand(err):
-		return adminCredentials{}, fmt.Errorf("failed to query %s via mgr/rgw: %w", adminUID, scrubError(err))
+	if !isUnsupportedCommand(err) {
+		return adminCredentials{}, err
 	}
 
 	// --- Fallback path: radosgw-admin over the host command runner ---
-	output, err = runRadosgwAdmin(ctx, runner, infoArgs)
+	hostRunner := func(params []string) ([]byte, error) { return runRadosgwAdmin(ctx, runner, params) }
+	return resolveAdminCredentials(hostRunner)
+}
+
+// resolveAdminCredentials ensures cephdecl-admin exists over a single transport, upgrading its
+// caps when accounts=* is missing, and returns its key pair. It is transport-agnostic so both
+// the mgr/rgw and radosgw-admin paths share one control flow.
+func resolveAdminCredentials(run adminRunner) (adminCredentials, error) {
+	output, err := run([]string{"user", "info", "--uid", adminUID})
 	switch {
 	case err == nil:
-		return parseAdminCredentials(output)
-	case isUserNotFound(err):
-		created, createErr := runRadosgwAdmin(ctx, runner, createArgs)
-		if createErr != nil {
-			return adminCredentials{}, fmt.Errorf("failed to create %s system user via radosgw-admin: %w", adminUID, scrubError(createErr))
+		info, parseErr := parseUserInfo(output)
+		if parseErr != nil {
+			return adminCredentials{}, parseErr
 		}
-		return parseAdminCredentials(created)
+		if !hasAccountsCap(info.Caps) {
+			if _, capErr := run([]string{"caps", "add", "--uid", adminUID, "--caps", "accounts=*"}); capErr != nil {
+				return adminCredentials{}, fmt.Errorf("failed to grant accounts capability to %s: %w", adminUID, scrubError(capErr))
+			}
+		}
+		return credentialsFromInfo(info)
+	case isUserNotFound(err):
+		created, createErr := run([]string{
+			"user", "create",
+			"--uid", adminUID,
+			"--display-name", "cephdecl Admin",
+			"--system",
+			"--caps", adminCaps,
+		})
+		if createErr != nil {
+			return adminCredentials{}, fmt.Errorf("failed to create %s system user: %w", adminUID, scrubError(createErr))
+		}
+		info, parseErr := parseUserInfo(created)
+		if parseErr != nil {
+			return adminCredentials{}, parseErr
+		}
+		return credentialsFromInfo(info)
 	default:
-		return adminCredentials{}, fmt.Errorf("failed to query %s via radosgw-admin: %w", adminUID, scrubError(err))
+		return adminCredentials{}, fmt.Errorf("failed to query %s: %w", adminUID, scrubError(err))
 	}
+}
+
+// hasAccountsCap reports whether the parsed caps already include the accounts capability.
+func hasAccountsCap(caps []capEntry) bool {
+	for _, cap := range caps {
+		if cap.Type == accountsCapType {
+			return true
+		}
+	}
+	return false
 }
 
 // enableRGWModule enables the mgr/rgw module, tolerating the already-enabled case.
@@ -130,18 +176,23 @@ func runRadosgwAdmin(ctx context.Context, runner clients.CommandRunner, args []s
 	return runner.RunCephTool(ctx, "radosgw-admin", fullArgs...)
 }
 
-// parseAdminCredentials extracts the first key pair from user JSON, in memory only.
-func parseAdminCredentials(output []byte) (adminCredentials, error) {
-	var parsed rgwKeyParse
+// parseUserInfo decodes the cephdecl-admin user JSON (keys + caps) in memory only.
+func parseUserInfo(output []byte) (rgwUserInfoParse, error) {
+	var parsed rgwUserInfoParse
 	if err := json.Unmarshal(output, &parsed); err != nil {
-		return adminCredentials{}, fmt.Errorf("failed to parse %s user info", adminUID)
+		return rgwUserInfoParse{}, fmt.Errorf("failed to parse %s user info", adminUID)
 	}
-	if len(parsed.Keys) == 0 || parsed.Keys[0].AccessKey == "" || parsed.Keys[0].SecretKey == "" {
+	return parsed, nil
+}
+
+// credentialsFromInfo extracts the first key pair from parsed user info.
+func credentialsFromInfo(info rgwUserInfoParse) (adminCredentials, error) {
+	if len(info.Keys) == 0 || info.Keys[0].AccessKey == "" || info.Keys[0].SecretKey == "" {
 		return adminCredentials{}, fmt.Errorf("%s user info contained no usable key pair", adminUID)
 	}
 	return adminCredentials{
-		accessKey: parsed.Keys[0].AccessKey,
-		secretKey: parsed.Keys[0].SecretKey,
+		accessKey: info.Keys[0].AccessKey,
+		secretKey: info.Keys[0].SecretKey,
 	}, nil
 }
 

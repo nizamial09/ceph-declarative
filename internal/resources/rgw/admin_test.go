@@ -12,8 +12,16 @@ const (
 	testSecretKey = "s3cr3tVALUEshouldNEVERleak"
 )
 
+// userInfoJSON returns admin user info that already carries the accounts cap, so the common
+// bootstrap path performs no cap upgrade.
 func userInfoJSON(access, secret string) []byte {
-	return []byte(fmt.Sprintf(`{"user_id":"cephdecl-admin","keys":[{"user":"cephdecl-admin","access_key":%q,"secret_key":%q}]}`, access, secret))
+	return []byte(fmt.Sprintf(`{"user_id":"cephdecl-admin","keys":[{"user":"cephdecl-admin","access_key":%q,"secret_key":%q}],"caps":[{"type":"users","perm":"*"},{"type":"accounts","perm":"*"}]}`, access, secret))
+}
+
+// userInfoJSONNoAccountsCap returns admin user info lacking the accounts cap, to exercise the
+// in-place upgrade path.
+func userInfoJSONNoAccountsCap(access, secret string) []byte {
+	return []byte(fmt.Sprintf(`{"user_id":"cephdecl-admin","keys":[{"user":"cephdecl-admin","access_key":%q,"secret_key":%q}],"caps":[{"type":"users","perm":"*"}]}`, access, secret))
 }
 
 // paramsOf extracts the string params of an `rgw admin` mgr command.
@@ -39,6 +47,59 @@ func TestBootstrapAdminCredentialsExistingUser(t *testing.T) {
 	}
 	if creds.accessKey != testAccessKey || creds.secretKey != testSecretKey {
 		t.Fatalf("credentials not parsed correctly")
+	}
+}
+
+func TestBootstrapAdminCredentialsUpgradesAccountsCap(t *testing.T) {
+	var capsAdded bool
+	commander := &fakeCommander{
+		mgrFunc: func(command map[string]any) ([]byte, error) {
+			params := paramsOf(command)
+			switch {
+			case len(params) >= 2 && params[0] == "user" && params[1] == "info":
+				return userInfoJSONNoAccountsCap(testAccessKey, testSecretKey), nil
+			case len(params) >= 2 && params[0] == "caps" && params[1] == "add":
+				capsAdded = true
+				joined := strings.Join(params, " ")
+				if !strings.Contains(joined, "--uid cephdecl-admin") || !strings.Contains(joined, "accounts=*") {
+					t.Fatalf("unexpected caps add params: %v", params)
+				}
+				return userInfoJSON(testAccessKey, testSecretKey), nil
+			}
+			return nil, fmt.Errorf("unexpected params: %v", params)
+		},
+	}
+
+	creds, err := bootstrapAdminCredentials(context.Background(), commander, &fakeRunner{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !capsAdded {
+		t.Fatal("expected accounts=* cap to be added to an existing admin missing it")
+	}
+	if creds.accessKey != testAccessKey {
+		t.Fatalf("credentials not returned after cap upgrade")
+	}
+}
+
+func TestBootstrapAdminCredentialsCreatesWithAccountsCap(t *testing.T) {
+	commander := &fakeCommander{
+		mgrFunc: func(command map[string]any) ([]byte, error) {
+			params := paramsOf(command)
+			switch {
+			case len(params) >= 2 && params[1] == "info":
+				return nil, fmt.Errorf("NoSuchUser")
+			case len(params) >= 2 && params[1] == "create":
+				if !strings.Contains(strings.Join(params, " "), "accounts=*") {
+					t.Fatalf("admin create must include accounts=*: %v", params)
+				}
+				return userInfoJSON(testAccessKey, testSecretKey), nil
+			}
+			return nil, fmt.Errorf("unexpected params: %v", params)
+		},
+	}
+	if _, err := bootstrapAdminCredentials(context.Background(), commander, &fakeRunner{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
