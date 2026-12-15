@@ -7,6 +7,8 @@ gate until the cluster converges. `apply` runs a fast synchronous pre-flight (ma
 validation, FSID guards, lock acquisition) and then detaches a background worker by
 default; `cephdecl status` reports on that run.
 
+https://github.com/user-attachments/assets/f22dd35b-36a7-473f-be23-e56af38d0c22
+
 ## Prerequisites
 
 Building links against `librados` through cgo, so `CGO_ENABLED=1` and the librados headers
