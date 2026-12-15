@@ -69,7 +69,19 @@ sits behind the mockable `rgwS3BucketCreator` interface so bucket tests stay ful
 | `RGWAccount` | `id` (`^RGW[0-9]{17}$`), `name` | `email` globally unique (case-insensitive); `max_*` limits `>= -1`. |
 | `RGWAccountUser` | `uid`, `display_name`, `account_id` | `display_name` is an IAM UserName (`^[\w+=,.@-]+$`, no spaces); `tenant`/`service_id` must match its account. |
 | `RGWUser` | `uid`, `display_name` | Standalone user; `(tenant, uid)` unique across both user kinds. |
-| `RGWBucket` | `name`, `owner` | `name` obeys S3 rules (3–63 chars, lowercase `[a-z0-9.-]`, start/end alphanumeric, no `..`, not an IPv4); `(service_id, tenant, name)` unique. |
+| `RGWBucket` | `name`, `owner` | `name` obeys S3 rules (3–63 chars, lowercase `[a-z0-9.-]`, start/end alphanumeric, no `..`, not an IPv4); `(service_id, tenant, name)` unique. Optional Tier 1 config: `versioning`, `object_lock`, `quota` (see below). |
+
+Optional `RGWBucket` configuration (all applied only at creation):
+
+- `versioning`: `"Enabled"` or `"Suspended"`.
+- `object_lock`: `enabled` (bool). An optional default retention rule needs `mode`
+  (`"GOVERNANCE"`/`"COMPLIANCE"`) plus exactly one positive `retention_days` or `retention_years`;
+  `enabled: true` alone (no rule) is valid. Any retention field with `enabled: false` is rejected, as
+  is `versioning: "Suspended"` together with `object_lock.enabled: true` (Object Lock requires
+  versioning to stay on).
+- `quota`: at least one of `max_size` or `max_objects`. `max_size` is a byte-size scalar — a bare
+  integer, `-1` (unlimited), or a unit-suffixed string (`B`, `KiB`…`PiB`, `KB`…`PB`), parsed with
+  overflow checks. `max_objects` is `-1` or `>= 0`.
 
 Cross-resource pre-flight (`Validate`): duplicate account `id`/`email`, account↔user `tenant` and
 `service_id` consistency, and `max_users` capacity are all checked before any worker detaches.
@@ -91,8 +103,18 @@ from the manifest; in-place updates are **Planned / Future**
   manifest declaration order.
 - **Create-if-absent:** `GetAccount`/`GetUser`/`GetBucketInfo` first. On not-found, create with the
   declared fields and count it as `created`. If it already exists, leave it untouched (for a bucket:
-  no ACL, placement, or ownership change), count it as `already exists`, and continue — so a re-run
-  makes zero mutating calls. The provider holds no `Modify*`/`AddUserCap` methods.
+  no ACL, placement, versioning, Object Lock, ownership, or quota change), count it as
+  `already exists`, and continue — so a re-run makes zero mutating calls. The provider holds no
+  `Modify*`/`AddUserCap` methods.
+- **New-bucket configuration order:** for a bucket that does not yet exist, the steps run strictly as
+  (1) S3 `CreateBucket` (with `ObjectLockEnabledForBucket` when `object_lock.enabled`), (2) S3
+  `PutObjectLockConfiguration` for the default retention rule (if a `mode` is set), (3) S3
+  `PutBucketVersioning` — skipped when it would be a redundant `"Enabled"` under Object Lock, which
+  already enables versioning, (4) for a keyless owner only, `GetBucketInfo` + `LinkBucket` to transfer
+  ownership, and (5) `SetIndividualBucketQuota` (if `quota` is set). Steps 1–3 use the **same** S3
+  client that created the bucket, so a keyless owner's bucket is fully configured *before* ownership
+  moves off `cephdecl-admin`. The quota (step 5) reads the bucket's **live owner** via `GetBucketInfo`
+  so it targets the correct identity — the account id for an account-owned bucket, the uid otherwise.
 - **Pre-create check only:** before creating a new `RGWAccountUser`, the target account's existence
   and tenant are verified (an absent or tenant-mismatched account is a hard error). Before creating a
   new `RGWBucket`, the owner is verified via `GetUser` (respecting `tenant`); a missing owner is a
@@ -124,4 +146,11 @@ cap-upgrade / fallback) with assertions that keys never appear in output or erro
 discovery (filter, missing daemon, CA configuration, IPv6); and reconciliation (create,
 existing-left-untouched even when declared fields differ, missing/tenant-mismatched account errors on
 create, bucket creation via keyed and keyless owners with ownership linking, missing-owner errors,
-and ordering with resources declared out of dependency order). No test touches a live cluster.
+and ordering with resources declared out of dependency order). Tier 1 bucket options add: a
+table-driven byte-size parser suite (binary/decimal units, `-1`, overflow, malformed input); valid
+and invalid `versioning`/`object_lock`/`quota` combinations; and Apply-order assertions over a shared
+cross-component call log (existing bucket skips every config call; keyed owner runs
+`CreateBucket → PutObjectLockConfiguration → SetIndividualBucketQuota`; keyless owner runs
+`CreateBucket → PutObjectLockConfiguration → LinkBucket → SetIndividualBucketQuota`; standalone
+versioning calls `PutBucketVersioning`; quota resolves an account-id owner from the live bucket). No
+test touches a live cluster.

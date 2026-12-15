@@ -106,6 +106,28 @@ func (f *fakeRunner) RunCephTool(ctx context.Context, tool string, args ...strin
 	return nil, fmt.Errorf("RunCephTool not configured")
 }
 
+// callLog records an ordered, cross-component sequence of reconciliation calls so tests can assert
+// the exact order of S3 and Admin Ops operations.
+type callLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (l *callLog) add(event string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, event)
+}
+
+func (l *callLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.events...)
+}
+
 // fakeAdminClient is a configurable rgwAdminClient recording calls so reconciliation can be
 // asserted without a live RGW.
 type fakeAdminClient struct {
@@ -115,12 +137,15 @@ type fakeAdminClient struct {
 	createErr        error
 	createAccountErr error
 	linkErr          error
+	quotaErr         error
 	created          []admin.User
 	getCalls         int
 	accountGets      []string
 	createdAccounts  []admin.Account
 	bucketGets       []string
 	linkedBuckets    []admin.BucketLinkInput
+	quotas           []admin.QuotaSpec
+	log              *callLog
 }
 
 func (f *fakeAdminClient) GetUser(_ context.Context, user admin.User) (admin.User, error) {
@@ -167,7 +192,17 @@ func (f *fakeAdminClient) LinkBucket(_ context.Context, input admin.BucketLinkIn
 	if f.linkErr != nil {
 		return f.linkErr
 	}
+	f.log.add("LinkBucket")
 	f.linkedBuckets = append(f.linkedBuckets, input)
+	return nil
+}
+
+func (f *fakeAdminClient) SetIndividualBucketQuota(_ context.Context, quota admin.QuotaSpec) error {
+	if f.quotaErr != nil {
+		return f.quotaErr
+	}
+	f.log.add("SetIndividualBucketQuota")
+	f.quotas = append(f.quotas, quota)
 	return nil
 }
 
@@ -176,16 +211,34 @@ func (f *fakeAdminClient) LinkBucket(_ context.Context, input admin.BucketLinkIn
 type createdBucket struct {
 	name               string
 	locationConstraint string
+	objectLockEnabled  bool
 	accessKey          string
 	secretKey          string
 }
 
-// fakeS3Creator is an in-memory rgwS3BucketCreator factory+creator recording every bucket created,
+// versioningCall records one PutBucketVersioning invocation.
+type versioningCall struct {
+	name   string
+	status string
+}
+
+// objectLockCall records one PutObjectLockConfiguration invocation.
+type objectLockCall struct {
+	name   string
+	config objectLockConfig
+}
+
+// fakeS3Creator is an in-memory rgwS3BucketCreator factory+creator recording every S3 data-path call,
 // so bucket reconciliation is unit-tested with zero network access.
 type fakeS3Creator struct {
-	mu        sync.Mutex
-	created   []createdBucket
-	createErr error
+	mu            sync.Mutex
+	log           *callLog
+	created       []createdBucket
+	versioned     []versioningCall
+	objectLocks   []objectLockCall
+	createErr     error
+	versioningErr error
+	objectLockErr error
 }
 
 // factory returns an s3CreatorFactory bound to this recorder.
@@ -195,16 +248,6 @@ func (f *fakeS3Creator) factory() s3CreatorFactory {
 	}
 }
 
-func (f *fakeS3Creator) record(bucket createdBucket) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.createErr != nil {
-		return f.createErr
-	}
-	f.created = append(f.created, bucket)
-	return nil
-}
-
 // boundFakeS3Creator is one key pair's view of the shared recorder.
 type boundFakeS3Creator struct {
 	parent    *fakeS3Creator
@@ -212,13 +255,46 @@ type boundFakeS3Creator struct {
 	secretKey string
 }
 
-func (b *boundFakeS3Creator) CreateBucket(_ context.Context, name, locationConstraint string) error {
-	return b.parent.record(createdBucket{
+func (b *boundFakeS3Creator) CreateBucket(_ context.Context, name, locationConstraint string, objectLockEnabled bool) error {
+	f := b.parent
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createErr != nil {
+		return f.createErr
+	}
+	f.log.add("CreateBucket")
+	f.created = append(f.created, createdBucket{
 		name:               name,
 		locationConstraint: locationConstraint,
+		objectLockEnabled:  objectLockEnabled,
 		accessKey:          b.accessKey,
 		secretKey:          b.secretKey,
 	})
+	return nil
+}
+
+func (b *boundFakeS3Creator) PutBucketVersioning(_ context.Context, name, status string) error {
+	f := b.parent
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.versioningErr != nil {
+		return f.versioningErr
+	}
+	f.log.add("PutBucketVersioning")
+	f.versioned = append(f.versioned, versioningCall{name: name, status: status})
+	return nil
+}
+
+func (b *boundFakeS3Creator) PutObjectLockConfiguration(_ context.Context, name string, config objectLockConfig) error {
+	f := b.parent
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.objectLockErr != nil {
+		return f.objectLockErr
+	}
+	f.log.add("PutObjectLockConfiguration")
+	f.objectLocks = append(f.objectLocks, objectLockCall{name: name, config: config})
+	return nil
 }
 
 // recordingReporter captures every message and attribute value emitted, so tests can assert

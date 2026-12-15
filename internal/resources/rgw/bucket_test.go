@@ -215,6 +215,136 @@ func TestProviderValidateBuckets(t *testing.T) {
 	}
 }
 
+func TestProviderValidateBucketTier1Options(t *testing.T) {
+	provider := New()
+
+	cases := []struct {
+		name       string
+		body       string
+		wantErr    bool
+		errSubstrs []string
+	}{
+		{
+			name: "object lock enabled only",
+			body: "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n",
+		},
+		{
+			name: "object lock governance days",
+			body: "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n    mode: GOVERNANCE\n    retention_days: 30\n",
+		},
+		{
+			name: "object lock compliance years",
+			body: "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n    mode: COMPLIANCE\n    retention_years: 2\n",
+		},
+		{
+			name: "versioning enabled",
+			body: "kind: RGWBucket\nspec:\n  name: ver-data\n  owner: app\n  versioning: Enabled\n",
+		},
+		{
+			name: "versioning suspended",
+			body: "kind: RGWBucket\nspec:\n  name: ver-data\n  owner: app\n  versioning: Suspended\n",
+		},
+		{
+			name: "quota size string",
+			body: "kind: RGWBucket\nspec:\n  name: q-data\n  owner: app\n  quota:\n    max_size: 500GiB\n",
+		},
+		{
+			name: "quota objects",
+			body: "kind: RGWBucket\nspec:\n  name: q-data\n  owner: app\n  quota:\n    max_objects: 1000000\n",
+		},
+		{
+			name: "quota unlimited both",
+			body: "kind: RGWBucket\nspec:\n  name: q-data\n  owner: app\n  quota:\n    max_size: -1\n    max_objects: -1\n",
+		},
+		{
+			name:       "invalid versioning value",
+			body:       "kind: RGWBucket\nspec:\n  name: ver-data\n  owner: app\n  versioning: On\n",
+			wantErr:    true,
+			errSubstrs: []string{"spec.versioning"},
+		},
+		{
+			name:       "suspended versioning with object lock",
+			body:       "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  versioning: Suspended\n  object_lock:\n    enabled: true\n",
+			wantErr:    true,
+			errSubstrs: []string{"versioning", "object_lock"},
+		},
+		{
+			name:       "both retention periods",
+			body:       "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n    mode: GOVERNANCE\n    retention_days: 30\n    retention_years: 1\n",
+			wantErr:    true,
+			errSubstrs: []string{"retention_days", "retention_years"},
+		},
+		{
+			name:       "mode without enabled",
+			body:       "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: false\n    mode: GOVERNANCE\n    retention_days: 30\n",
+			wantErr:    true,
+			errSubstrs: []string{"enabled is false"},
+		},
+		{
+			name:       "retention without mode",
+			body:       "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n    retention_days: 30\n",
+			wantErr:    true,
+			errSubstrs: []string{"retention without a mode"},
+		},
+		{
+			name:       "mode without retention",
+			body:       "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n    mode: GOVERNANCE\n",
+			wantErr:    true,
+			errSubstrs: []string{"requires one of retention_days or retention_years"},
+		},
+		{
+			name:       "invalid mode value",
+			body:       "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n    mode: STRICT\n    retention_days: 30\n",
+			wantErr:    true,
+			errSubstrs: []string{"object_lock.mode"},
+		},
+		{
+			name:       "zero retention days",
+			body:       "kind: RGWBucket\nspec:\n  name: locked-data\n  owner: app\n  object_lock:\n    enabled: true\n    mode: GOVERNANCE\n    retention_days: 0\n",
+			wantErr:    true,
+			errSubstrs: []string{"retention_days"},
+		},
+		{
+			name:       "empty quota block",
+			body:       "kind: RGWBucket\nspec:\n  name: q-data\n  owner: app\n  quota: {}\n",
+			wantErr:    true,
+			errSubstrs: []string{"at least one of max_size or max_objects"},
+		},
+		{
+			name:       "invalid max_size unit",
+			body:       "kind: RGWBucket\nspec:\n  name: q-data\n  owner: app\n  quota:\n    max_size: 5XB\n",
+			wantErr:    true,
+			errSubstrs: []string{"quota.max_size"},
+		},
+		{
+			name:       "max_objects below -1",
+			body:       "kind: RGWBucket\nspec:\n  name: q-data\n  owner: app\n  quota:\n    max_objects: -2\n",
+			wantErr:    true,
+			errSubstrs: []string{"quota.max_objects"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := provider.Validate([]manifest.RawResource{rgwBucketResource(1, tc.body)}, nil)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got nil")
+				}
+				for _, want := range tc.errSubstrs {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("error %q missing %q", err.Error(), want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
 // applyProvider wires a provider with fake admin + S3 clients for Apply tests.
 func applyProvider(fakeAdmin *fakeAdminClient, fakeS3 *fakeS3Creator) *Provider {
 	provider := New()

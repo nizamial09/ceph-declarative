@@ -145,10 +145,20 @@ spec:
   tenant: ""                 # optional; must match the owner's tenant
   placement_target: ""       # optional; RGW placement rule name
   service_id: "foo"          # optional: target rgw.<service_id>
+  # Optional settings below are applied only when the bucket is first created:
+  versioning: "Enabled"      # optional: "Enabled" | "Suspended"
+  object_lock:               # optional (Object Lock keeps versioning enabled)
+    enabled: true
+    mode: "COMPLIANCE"       # optional: "GOVERNANCE" | "COMPLIANCE" (needs a retention period)
+    retention_days: 365      # optional; exactly one of retention_days / retention_years
+  quota:                     # optional; at least one of the two
+    max_size: "500GiB"       # bytes integer, -1 (unlimited), or unit string (KiB..PiB, KB..PB)
+    max_objects: 5000000     # -1 for unlimited
 ```
 
-RGW access/secret keys are held in memory only — never logged, returned in errors, or written
-to run state.
+The optional `versioning`, `object_lock`, and `quota` blocks are applied only at creation; existing
+buckets are left untouched. RGW access/secret keys are held in memory only — never logged, returned
+in errors, or written to run state.
 
 Apply it (background by default), then watch the run:
 

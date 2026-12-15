@@ -345,7 +345,8 @@ type rgwBucketDocument struct {
 
 // rgwBucketSpec is the declared desired state of a single S3 bucket. Owner is the UID of an
 // RGWUser or RGWAccountUser (declared in this manifest or pre-existing on the cluster). Tenant,
-// PlacementTarget and ServiceID are optional.
+// PlacementTarget and ServiceID are optional, as are the Tier 1 configuration blocks (Versioning,
+// ObjectLock, Quota) — all applied only when the bucket is first created (create-if-absent).
 type rgwBucketSpec struct {
 	Name            string `yaml:"name"`
 	Owner           string `yaml:"owner"`
@@ -353,7 +354,67 @@ type rgwBucketSpec struct {
 	PlacementTarget string `yaml:"placement_target"`
 	ServiceID       string `yaml:"service_id"`
 
+	Versioning string           `yaml:"versioning"`
+	ObjectLock *objectLockSpec  `yaml:"object_lock"`
+	Quota      *bucketQuotaSpec `yaml:"quota"`
+
 	docIndex int `yaml:"-"`
+}
+
+// objectLockSpec is the optional S3 Object Lock configuration for a new bucket. Enabled turns Object
+// Lock on; Mode plus exactly one of RetentionDays/RetentionYears configures an optional default
+// retention rule. RetentionDays/RetentionYears are pointers so "unset" is distinct from zero.
+type objectLockSpec struct {
+	Enabled        bool   `yaml:"enabled"`
+	Mode           string `yaml:"mode"`
+	RetentionDays  *int   `yaml:"retention_days"`
+	RetentionYears *int   `yaml:"retention_years"`
+}
+
+// bucketQuotaSpec is the optional per-bucket quota for a new bucket. MaxSize is a byte-size scalar
+// (bare integer, -1 for unlimited, or a unit-suffixed string); MaxObjects is an object count
+// (-1 unlimited). Both are pointers so "unset" is distinct from zero.
+type bucketQuotaSpec struct {
+	MaxSize    *byteSize `yaml:"max_size"`
+	MaxObjects *int64    `yaml:"max_objects"`
+}
+
+// hasObjectLock reports whether Object Lock should be enabled on the bucket at creation.
+func (spec rgwBucketSpec) hasObjectLock() bool {
+	return spec.ObjectLock != nil && spec.ObjectLock.Enabled
+}
+
+// hasDefaultRetention reports whether a default Object Lock retention rule should be applied (Object
+// Lock enabled with an explicit mode).
+func (spec rgwBucketSpec) hasDefaultRetention() bool {
+	return spec.hasObjectLock() && spec.ObjectLock.Mode != ""
+}
+
+// objectLockConfig projects the declared Object Lock retention into the resolved config the S3
+// client applies. Only called when hasDefaultRetention() is true, so Mode and exactly one of the
+// retention periods are set.
+func (spec rgwBucketSpec) objectLockConfig() objectLockConfig {
+	config := objectLockConfig{mode: spec.ObjectLock.Mode}
+	if spec.ObjectLock.RetentionDays != nil {
+		config.days = int32Pointer(int32(*spec.ObjectLock.RetentionDays))
+	}
+	if spec.ObjectLock.RetentionYears != nil {
+		config.years = int32Pointer(int32(*spec.ObjectLock.RetentionYears))
+	}
+	return config
+}
+
+// maxSizeBytes resolves the quota's max_size to a byte count. set is false when no max_size was
+// declared; err is non-nil only for a malformed value (already rejected in Validate).
+func (quota *bucketQuotaSpec) maxSizeBytes() (value int64, set bool, err error) {
+	if quota.MaxSize == nil {
+		return 0, false, nil
+	}
+	parsed, parseErr := parseByteSize(quota.MaxSize.raw)
+	if parseErr != nil {
+		return 0, true, parseErr
+	}
+	return parsed, true, nil
 }
 
 // parseRGWBucket strictly decodes one RawResource into an rgwBucketSpec, rejecting unknown YAML
@@ -398,6 +459,93 @@ func (spec rgwBucketSpec) validate() error {
 	}
 	if spec.PlacementTarget != "" && strings.ContainsAny(spec.PlacementTarget, " \t\n\r") {
 		return fmt.Errorf("document %d: RGWBucket %q has invalid spec.placement_target %q (no whitespace)", spec.docIndex, spec.Name, spec.PlacementTarget)
+	}
+	if err := spec.validateVersioning(); err != nil {
+		return err
+	}
+	if err := spec.validateObjectLock(); err != nil {
+		return err
+	}
+	return spec.validateQuota()
+}
+
+// validateVersioning checks that a declared versioning value is one of the two allowed states.
+func (spec rgwBucketSpec) validateVersioning() error {
+	if spec.Versioning == "" {
+		return nil
+	}
+	if spec.Versioning != "Enabled" && spec.Versioning != "Suspended" {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid spec.versioning %q (must be \"Enabled\" or \"Suspended\")", spec.docIndex, spec.Name, spec.Versioning)
+	}
+	return nil
+}
+
+// validateObjectLock checks the Object Lock block: retention fields require enabled=true; a mode
+// requires exactly one positive retention period; retention without a mode is rejected; and Object
+// Lock requires versioning not be suspended.
+func (spec rgwBucketSpec) validateObjectLock() error {
+	lock := spec.ObjectLock
+	if lock == nil {
+		return nil
+	}
+	retentionDeclared := lock.Mode != "" || lock.RetentionDays != nil || lock.RetentionYears != nil
+
+	if !lock.Enabled {
+		if retentionDeclared {
+			return fmt.Errorf("document %d: RGWBucket %q object_lock sets mode/retention but enabled is false", spec.docIndex, spec.Name)
+		}
+		return nil
+	}
+
+	if spec.Versioning == "Suspended" {
+		return fmt.Errorf("document %d: RGWBucket %q cannot suspend versioning while object_lock is enabled (Object Lock requires versioning to stay enabled)", spec.docIndex, spec.Name)
+	}
+
+	daysSet := lock.RetentionDays != nil
+	yearsSet := lock.RetentionYears != nil
+
+	if lock.Mode == "" {
+		if daysSet || yearsSet {
+			return fmt.Errorf("document %d: RGWBucket %q object_lock sets retention without a mode", spec.docIndex, spec.Name)
+		}
+		return nil // enabled-only, no default retention rule — valid.
+	}
+
+	if lock.Mode != "GOVERNANCE" && lock.Mode != "COMPLIANCE" {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid object_lock.mode %q (must be \"GOVERNANCE\" or \"COMPLIANCE\")", spec.docIndex, spec.Name, lock.Mode)
+	}
+	if daysSet && yearsSet {
+		return fmt.Errorf("document %d: RGWBucket %q object_lock sets both retention_days and retention_years (exactly one is required)", spec.docIndex, spec.Name)
+	}
+	if !daysSet && !yearsSet {
+		return fmt.Errorf("document %d: RGWBucket %q object_lock.mode requires one of retention_days or retention_years", spec.docIndex, spec.Name)
+	}
+	if daysSet && *lock.RetentionDays <= 0 {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid object_lock.retention_days %d (must be > 0)", spec.docIndex, spec.Name, *lock.RetentionDays)
+	}
+	if yearsSet && *lock.RetentionYears <= 0 {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid object_lock.retention_years %d (must be > 0)", spec.docIndex, spec.Name, *lock.RetentionYears)
+	}
+	return nil
+}
+
+// validateQuota checks the quota block: at least one limit must be declared, max_size must parse as
+// -1 or a non-negative size, and max_objects must be -1 or >= 0.
+func (spec rgwBucketSpec) validateQuota() error {
+	quota := spec.Quota
+	if quota == nil {
+		return nil
+	}
+	if quota.MaxSize == nil && quota.MaxObjects == nil {
+		return fmt.Errorf("document %d: RGWBucket %q quota requires at least one of max_size or max_objects", spec.docIndex, spec.Name)
+	}
+	if quota.MaxSize != nil {
+		if _, _, err := quota.maxSizeBytes(); err != nil {
+			return fmt.Errorf("document %d: RGWBucket %q has invalid quota.max_size: %w", spec.docIndex, spec.Name, err)
+		}
+	}
+	if quota.MaxObjects != nil && *quota.MaxObjects < -1 {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid quota.max_objects %d (must be -1 or >= 0)", spec.docIndex, spec.Name, *quota.MaxObjects)
 	}
 	return nil
 }

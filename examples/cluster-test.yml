@@ -81,12 +81,28 @@ spec:
   owner: "user1"
   service_id: "foo"
 ---
+# Bucket associated with a regular account user
 kind: RGWBucket
 spec:
   name: "acc-bkt"
   owner: "analytics-reader"
 ---
+# Bucket associated with root account user
 kind: RGWBucket
 spec:
   name: "acc-root-bkt"
   owner: "analytics-root"
+---
+# Bucket with advanced configuration including object lock and quota
+kind: RGWBucket
+spec:
+  name: "bkt-with-advanced-config"
+  owner: "user1"
+  service_id: "foo"
+  object_lock:
+    enabled: true
+    mode: "GOVERNANCE"
+    retention_days: 30
+  quota:
+    max_size: "10GiB"
+    max_objects: 100000

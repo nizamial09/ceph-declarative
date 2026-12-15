@@ -44,6 +44,7 @@ type rgwAdminClient interface {
 	CreateAccount(ctx context.Context, account admin.Account) (admin.Account, error)
 	GetBucketInfo(ctx context.Context, bucket admin.Bucket) (admin.Bucket, error)
 	LinkBucket(ctx context.Context, input admin.BucketLinkInput) error
+	SetIndividualBucketQuota(ctx context.Context, quota admin.QuotaSpec) error
 }
 
 // adminCaps is the capability set granted to cephdecl-admin on creation. It includes

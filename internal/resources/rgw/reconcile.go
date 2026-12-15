@@ -238,10 +238,12 @@ type bucketContext struct {
 }
 
 // reconcileBucket creates one S3 bucket if it does not already exist (create-if-absent). An existing
-// bucket is left completely untouched: no ACL, placement, or ownership changes. When creating, the
-// owner must exist; a bucket owned by a user with S3 keys is created directly with those keys, while
-// a keyless owner's bucket is created with the cephdecl-admin credentials and then linked to the
-// owner. Key material is held only in memory and never logged.
+// bucket is left completely untouched: no ACL, placement, versioning, Object Lock, ownership, or
+// quota changes. When creating, the owner must exist; a bucket owned by a user with S3 keys is
+// created and configured directly with those keys, while a keyless owner's bucket is created and
+// configured with the cephdecl-admin credentials and then linked to the owner. After configuration,
+// an optional per-bucket quota is applied via the Admin Ops API against the bucket's live owner. Key
+// material is held only in memory and never logged.
 func reconcileBucket(ctx context.Context, bctx bucketContext, spec rgwBucketSpec) (reconcileOutcome, error) {
 	_, err := bctx.admin.GetBucketInfo(ctx, admin.Bucket{Bucket: spec.ref()})
 	if err == nil {
@@ -259,35 +261,85 @@ func reconcileBucket(ctx context.Context, bctx bucketContext, spec rgwBucketSpec
 		return outcomeExists, fmt.Errorf("failed to verify owner %q for RGW bucket %q: %w", spec.Owner, spec.ref(), scrubError(err))
 	}
 
-	locationConstraint := bucketLocationConstraint(bctx.zonegroupAPIName, spec.PlacementTarget)
-
-	if len(owner.Keys) > 0 {
-		creator := bctx.newS3Creator(bctx.endpoint, owner.Keys[0].AccessKey, owner.Keys[0].SecretKey, bctx.httpClient)
-		if createErr := creator.CreateBucket(ctx, spec.Name, locationConstraint); createErr != nil {
-			return outcomeExists, fmt.Errorf("failed to create RGW bucket %q: %w", spec.ref(), scrubError(createErr))
-		}
-		return outcomeCreated, nil
+	keyless := len(owner.Keys) == 0
+	accessKey, secretKey := bctx.adminCreds.accessKey, bctx.adminCreds.secretKey
+	if !keyless {
+		accessKey, secretKey = owner.Keys[0].AccessKey, owner.Keys[0].SecretKey
 	}
+	creator := bctx.newS3Creator(bctx.endpoint, accessKey, secretKey, bctx.httpClient)
 
-	// Keyless owner: create the bucket as cephdecl-admin, then re-link ownership. The bucket is
-	// created in the admin's (empty) tenant, so it is read back and linked by its plain name.
-	creator := bctx.newS3Creator(bctx.endpoint, bctx.adminCreds.accessKey, bctx.adminCreds.secretKey, bctx.httpClient)
-	if createErr := creator.CreateBucket(ctx, spec.Name, locationConstraint); createErr != nil {
+	// 1. Create the bucket (enabling Object Lock at creation when requested).
+	locationConstraint := bucketLocationConstraint(bctx.zonegroupAPIName, spec.PlacementTarget)
+	if createErr := creator.CreateBucket(ctx, spec.Name, locationConstraint, spec.hasObjectLock()); createErr != nil {
 		return outcomeExists, fmt.Errorf("failed to create RGW bucket %q: %w", spec.ref(), scrubError(createErr))
 	}
-	info, infoErr := bctx.admin.GetBucketInfo(ctx, admin.Bucket{Bucket: spec.Name})
-	if infoErr != nil {
-		return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to read it back for ownership linking: %w", spec.ref(), scrubError(infoErr))
+
+	// 2. Apply the default Object Lock retention rule, using the same client that created the bucket
+	// (so a keyless owner's bucket is configured before ownership transfer).
+	if spec.hasDefaultRetention() {
+		if lockErr := creator.PutObjectLockConfiguration(ctx, spec.Name, spec.objectLockConfig()); lockErr != nil {
+			return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to set Object Lock configuration: %w", spec.ref(), scrubError(lockErr))
+		}
 	}
-	link := admin.BucketLinkInput{
-		Bucket:   spec.Name,
-		BucketID: info.ID,
-		UID:      tenantQualifiedUID(spec.Owner, spec.Tenant),
+
+	// 3. Apply versioning. Enabling Object Lock already enables versioning, so a redundant
+	// "Enabled" is skipped; any explicit state is otherwise applied with the same client.
+	if spec.Versioning != "" && !(spec.hasObjectLock() && spec.Versioning == "Enabled") {
+		if verErr := creator.PutBucketVersioning(ctx, spec.Name, spec.Versioning); verErr != nil {
+			return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to set versioning: %w", spec.ref(), scrubError(verErr))
+		}
 	}
-	if linkErr := bctx.admin.LinkBucket(ctx, link); linkErr != nil {
-		return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to link it to owner %q: %w", spec.ref(), spec.Owner, scrubError(linkErr))
+
+	// 4. Transfer ownership for a keyless owner. The bucket was created in the admin's (empty)
+	// tenant, so it is read back and linked by its plain name.
+	if keyless {
+		info, infoErr := bctx.admin.GetBucketInfo(ctx, admin.Bucket{Bucket: spec.Name})
+		if infoErr != nil {
+			return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to read it back for ownership linking: %w", spec.ref(), scrubError(infoErr))
+		}
+		link := admin.BucketLinkInput{
+			Bucket:   spec.Name,
+			BucketID: info.ID,
+			UID:      tenantQualifiedUID(spec.Owner, spec.Tenant),
+		}
+		if linkErr := bctx.admin.LinkBucket(ctx, link); linkErr != nil {
+			return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to link it to owner %q: %w", spec.ref(), spec.Owner, scrubError(linkErr))
+		}
+	}
+
+	// 5. Apply the per-bucket quota via the Admin Ops API against the bucket's live owner (which, for
+	// an account-owned bucket, is the account id rather than the user uid).
+	if spec.Quota != nil {
+		if quotaErr := applyBucketQuota(ctx, bctx.admin, spec); quotaErr != nil {
+			return outcomeExists, quotaErr
+		}
 	}
 	return outcomeCreated, nil
+}
+
+// applyBucketQuota reads the bucket's live owner and sets its per-bucket quota through cephdecl-admin.
+func applyBucketQuota(ctx context.Context, client rgwAdminClient, spec rgwBucketSpec) error {
+	info, err := client.GetBucketInfo(ctx, admin.Bucket{Bucket: spec.ref()})
+	if err != nil {
+		return fmt.Errorf("created RGW bucket %q but failed to read its owner for quota: %w", spec.ref(), scrubError(err))
+	}
+	quota := admin.QuotaSpec{
+		UID:     info.Owner,
+		Bucket:  spec.Name,
+		Enabled: boolPointer(true),
+	}
+	if maxSize, set, sizeErr := spec.Quota.maxSizeBytes(); sizeErr != nil {
+		return fmt.Errorf("RGW bucket %q has invalid quota.max_size: %w", spec.ref(), sizeErr)
+	} else if set {
+		quota.MaxSize = int64Pointer(maxSize)
+	}
+	if spec.Quota.MaxObjects != nil {
+		quota.MaxObjects = int64Pointer(*spec.Quota.MaxObjects)
+	}
+	if quotaErr := client.SetIndividualBucketQuota(ctx, quota); quotaErr != nil {
+		return fmt.Errorf("created RGW bucket %q but failed to set quota: %w", spec.ref(), scrubError(quotaErr))
+	}
+	return nil
 }
 
 // isBucketNotFound reports whether err indicates the queried bucket does not exist, so the caller
@@ -324,6 +376,8 @@ func tenantQualifiedUID(uid, tenant string) string {
 }
 
 func intPointer(value int) *int { return &value }
+
+func int32Pointer(value int32) *int32 { return &value }
 
 func boolPointer(value bool) *bool { return &value }
 
