@@ -1,0 +1,14 @@
+---
+# Storage daemons and gateways, applied natively via cephadm orchestrator specs.
+service_type: osd
+service_id: "default_drive_group"
+placement:
+  host_pattern: '*'
+spec:
+  data_devices:
+    all: true
+---
+service_type: rgw
+service_id: "foo"
+placement:
+  count: 1

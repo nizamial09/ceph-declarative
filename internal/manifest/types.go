@@ -7,6 +7,18 @@ type ClusterSpec struct {
 	Spec ClusterSpecDetails `yaml:"spec"`
 }
 
+// ClusterRef is a standalone FSID-pinning document for Day-2 / GitOps manifests that target an
+// existing cluster without redeclaring (or bootstrapping) it. Multiple ClusterRef documents are
+// allowed across split files only if they agree on the same normalized FSID.
+type ClusterRef struct {
+	Kind string         `yaml:"kind"`
+	Spec ClusterRefSpec `yaml:"spec"`
+}
+
+type ClusterRefSpec struct {
+	FSID string `yaml:"fsid"`
+}
+
 type ClusterSpecDetails struct {
 	FSID             string                       `yaml:"fsid"`
 	Image            string                       `yaml:"image"`
@@ -46,6 +58,9 @@ type OrchestratorDocument struct {
 	Hostname       string
 	PlacementCount int
 	RawYAML        []byte
+	// SourceFile is the path of the manifest file this document was read from, used for
+	// error attribution when multiple files or a directory are loaded.
+	SourceFile string
 }
 
 // RawResource is a declarative resource document whose kind is not handled by the core
@@ -57,6 +72,9 @@ type RawResource struct {
 	Kind     string
 	DocIndex int
 	RawYAML  []byte
+	// SourceFile is the path of the manifest file this document was read from, used for
+	// error attribution when multiple files or a directory are loaded.
+	SourceFile string
 }
 
 // ParsedManifest is the validated, categorized result of loading one or more YAML files.

@@ -49,7 +49,18 @@ otherwise `0.1.0`/`unknown`). Inspect it with `bin/cephdecl version`.
 ## Usage
 
 A minimal manifest declares one `ClusterSpec` (with an `fsid`) and any number of native
-cephadm `service_type` documents in the same file or directory:
+cephadm `service_type` documents. Documents can live in one file or be split across many — `-f` is
+repeatable and accepts both files and directories (directories are walked for `.yaml`/`.yml`,
+skipping hidden and non-YAML files such as `README.md`):
+
+```sh
+cephdecl apply -f cluster.yaml               # single file
+cephdecl apply -f examples/manifests/        # a directory of split files
+cephdecl apply -f cluster.yaml -f rgw/       # mix files and directories
+```
+
+A complete split-manifest layout and apply recipes live in [`examples/manifests/`](examples/manifests/).
+A minimal single-file manifest:
 
 ```yaml
 ---
@@ -178,6 +189,30 @@ cephdecl apply -f manifest.yaml \
   --timeout 15m \
   --log-format text   # or json
 ```
+
+#### Day-2 applies against an existing cluster
+
+A manifest may omit `ClusterSpec` entirely to target a cluster that is already bootstrapped (the
+`bootstrap` stage is skipped and the live FSID is verified in `connect`). Supply the FSID with
+`--fsid`, or pin it in the manifest with a `kind: ClusterRef` document:
+
+```sh
+# Pass the FSID explicitly (e.g. applying just the RGW resources).
+cephdecl apply -f examples/manifests/rgw/ --fsid 588a44b8-db80-4573-820f-b2f4c4d0268a
+
+# Or pin it in the manifest with ClusterRef and apply the file on its own.
+cephdecl apply -f examples/standalone/day2-rgw.yaml
+```
+
+```yaml
+# A ClusterRef pins the target cluster by FSID without redeclaring (or bootstrapping) it.
+kind: ClusterRef
+spec:
+  fsid: "588a44b8-db80-4573-820f-b2f4c4d0268a"
+```
+
+If no `ClusterSpec`, `--fsid`, or `ClusterRef` is given and exactly one Ceph cluster exists on the
+host, its FSID is auto-detected; with zero or several, `cephdecl` asks you to specify one.
 
 Check on the run (defaults to the most recent FSID):
 

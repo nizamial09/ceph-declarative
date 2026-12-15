@@ -1,0 +1,6 @@
+# ---
+# # Additional cluster hosts (the bootstrap host "ceph" is declared in cluster.yaml).
+# # service_type: host
+# # hostname: "ceph2"
+# # addr: "192.168.122.11"
+# # labels: ["osd", "rgw"]

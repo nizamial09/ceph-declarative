@@ -1,0 +1,23 @@
+---
+# Standalone Day-2 / GitOps manifest: no ClusterSpec. ClusterRef pins the target cluster by FSID so
+# this file can be applied on its own against an already-bootstrapped cluster:
+#   cephdecl apply -f examples/standalone/day2-rgw.yaml
+# The FSID can instead be supplied with --fsid (and omitted here) if you prefer not to pin it.
+kind: ClusterRef
+spec:
+  fsid: "588a44b8-db80-4573-820f-b2f4c4d0268a"
+---
+kind: RGWUser
+spec:
+  uid: "day2-user"
+  display_name: "Day-2 user"
+  email: "day2@example.com"
+  generate_key: true
+---
+kind: RGWBucket
+spec:
+  name: "day2-reports"
+  owner: "day2-user"
+  versioning: "Enabled"
+  quota:
+    max_size: "50GiB"

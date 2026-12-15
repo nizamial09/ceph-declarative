@@ -9,15 +9,23 @@ the hidden `__worker`).
 
 Runs inline so a bad manifest fails immediately with a non-zero exit, before anything detaches:
 
-1. Resolve the manifest path to absolute and `manifest.LoadManifest` it.
-2. Require a resolvable cluster FSID (from a `ClusterSpec`); it keys all run state.
-3. `resourceRegistry().Validate(...)` — reject unknown resource kinds and run provider-scoped
+1. Resolve every repeatable `-f` input (file or directory) to an absolute, deduplicated path set and
+   `manifest.LoadManifests` them into one merged manifest.
+2. Reject an empty manifest (no `ClusterSpec`, `HostSpec`, `ServiceSpec`, or logical resource).
+3. Resolve the target FSID from `--fsid` / `ClusterSpec` / `ClusterRef` (with conflict checks), or —
+   for a Day-2 apply with no explicit FSID — local cluster discovery
+   (see [03](03-manifest-and-validation.md)). The FSID keys all run state.
+4. `resourceRegistry().Validate(...)` — reject unknown resource kinds and run provider-scoped
    validation (see [04](04-resource-provider-architecture.md)).
-4. `runstate.EnsureRoot` (hard-fail if the state root is not writable — no silent fallback) and
+5. `runstate.EnsureRoot` (hard-fail if the state root is not writable — no silent fallback) and
    `EnsureRunDir`.
-5. Acquire the per-FSID `flock` (`apply.lock`); a second concurrent apply for the same FSID is
+6. Acquire the per-FSID `flock` (`apply.lock`); a second concurrent apply for the same FSID is
    refused with an actionable message.
-6. Truncate prior run output, write the initial `state.json`, and update the `latest` pointer.
+7. Truncate prior run output, write the initial `state.json`, and update the `latest` pointer.
+
+The resolved absolute paths and `--fsid` are forwarded to the detached worker, so background
+execution loads the exact same manifest set and targets the same cluster regardless of the worker's
+working directory.
 
 ## Phase 2 — Execution
 
@@ -55,13 +63,18 @@ the most recent FSID. `runstate.Recorder` decorates a `ui.Reporter`, so `bootstr
 
 Baseline is five stages; a sixth is appended only when the manifest declares logical resources.
 
-1. **manifest** — load and validate the manifest.
+1. **manifest** — load and validate the merged manifest.
 2. **bootstrap** — idempotent `cephadm bootstrap` (see [03](03-manifest-and-validation.md) and
-   `internal/bootstrap`); skipped work when a matching cluster already exists on the host.
-3. **connect** — open the `librados` connection and verify the live FSID against the manifest.
+   `internal/bootstrap`); skipped work when a matching cluster already exists on the host. On a Day-2
+   apply (**no `ClusterSpec`**) the stage is marked **skipped** with a non-blank summary
+   ("no ClusterSpec in manifest; targeting existing cluster") and no bootstrap preconditions are
+   required — the target cluster's identity is instead verified live in the connect stage.
+3. **connect** — open the `librados` connection and verify the live FSID against the resolved target
+   FSID (the sole cluster-identity guard on a Day-2 apply), failing fast on mismatch.
 4. **apply** — submit HostSpecs (batched) then ServiceSpecs. Marked **skipped** with a non-blank
-   summary when no hosts/services are declared.
-5. **readiness** — block until the cluster converges (below).
+   summary when no hosts/services are declared (including a resource-only Day-2 apply).
+5. **readiness** — block until the cluster converges (below). With no hosts/services declared it
+   reduces to a connectivity/health check and returns as soon as the cluster is reachable.
 6. **resources** *(conditional)* — provision logical resources via the provider registry; present
    only when resources are declared, so plain cluster/host/daemon deployments end at readiness.
 

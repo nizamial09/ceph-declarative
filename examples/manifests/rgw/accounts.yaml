@@ -1,0 +1,9 @@
+---
+# RGW IAM account. Accounts are reconciled before the account users that reference them.
+kind: RGWAccount
+spec:
+  id: "RGW00000000000000001"
+  name: "analytics"
+  email: "analytics-acct@example.com"
+  max_users: 50
+  max_buckets: 500

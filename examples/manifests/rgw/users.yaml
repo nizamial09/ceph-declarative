@@ -1,0 +1,30 @@
+---
+# Account root user for the analytics account.
+kind: RGWAccountUser
+spec:
+  uid: "analytics-root"
+  display_name: "analytics-root"
+  account_id: "RGW00000000000000001"
+  account_root: true
+  email: "analytics-root@example.com"
+---
+# Non-root IAM user within the same account.
+kind: RGWAccountUser
+spec:
+  uid: "analytics-reader"
+  display_name: "analytics-reader"
+  account_id: "RGW00000000000000001"
+  account_root: false
+  max_buckets: 100
+---
+# Standalone (non-account) RGW user. Owns the plain buckets in buckets.yaml.
+kind: RGWUser
+spec:
+  uid: "user1"
+  display_name: "Cephdecl user"
+  email: "cephdecl@example.com"
+  max_buckets: 100
+  suspended: false
+  caps: "buckets=read;usage=read"
+  generate_key: true
+  service_id: "foo"  # Optional. Target rgw.<service_id>; omit on single-RGW clusters.

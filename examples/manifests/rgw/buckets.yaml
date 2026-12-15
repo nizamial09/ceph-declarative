@@ -1,0 +1,88 @@
+---
+# Basic bucket owned by the standalone user.
+kind: RGWBucket
+spec:
+  name: "app-uploads"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-1"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-2"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-3"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-4"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-5"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-6"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-7"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-8"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-9"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads-10"
+  owner: "user1"
+  service_id: "foo"
+---
+# Bucket owned by the account root user.
+kind: RGWBucket
+spec:
+  name: "acc-root-bkt"
+  owner: "analytics-root"
+---
+# Advanced bucket: Object Lock (WORM) default retention plus a per-bucket quota.
+kind: RGWBucket
+spec:
+  name: "bkt-with-advanced-config"
+  owner: "user1"
+  service_id: "foo"
+  versioning: "Enabled"
+  object_lock:
+    enabled: true
+    mode: "GOVERNANCE"
+    retention_days: 30
+  quota:
+    max_size: "10GiB"
+    max_objects: 100000

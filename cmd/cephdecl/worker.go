@@ -24,7 +24,8 @@ func runWorker(args []string) error {
 	flags := flag.NewFlagSet(workerSubcommand, flag.ContinueOnError)
 	fsid := flags.String("fsid", "", "")
 	runID := flags.String("run-id", "", "")
-	manifestPath := flags.String("f", "", "")
+	var manifestPaths repeatedPaths
+	flags.Var(&manifestPaths, "f", "")
 	configPath := flags.String("config", "", "")
 	keyringPath := flags.String("keyring", "", "")
 	minOSDs := flags.Int("min-osds", -1, "")
@@ -48,7 +49,7 @@ func runWorker(args []string) error {
 	state.PID = os.Getpid()
 
 	cfg := applyConfig{
-		manifestPath:  *manifestPath,
+		manifestPaths: manifestPaths,
 		configPath:    *configPath,
 		keyringPath:   *keyringPath,
 		stateDir:      *stateDir,

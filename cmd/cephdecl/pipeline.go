@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/nizamial09/ceph-declarative/internal/bootstrap"
 	"github.com/nizamial09/ceph-declarative/internal/clients"
@@ -26,6 +27,10 @@ const resourcesStage = "resources"
 // (SkipStage) paths record identical, non-blank text.
 const skipSummaryNoSpecs = "no additional hosts or service specs declared"
 
+// skipSummaryNoClusterSpec marks the bootstrap stage skipped on a Day-2 apply (no ClusterSpec):
+// the target cluster already exists and is verified live in the connect stage.
+const skipSummaryNoClusterSpec = "no ClusterSpec in manifest; targeting existing cluster"
+
 // pipelineStages returns the ordered stage names for a manifest: the base five, plus the
 // "resources" stage only when logical resources are declared (so plain cluster/host/daemon
 // deployments end cleanly at readiness with five stages).
@@ -42,34 +47,42 @@ func pipelineStages(parsedManifest *manifest.ParsedManifest) []string {
 // decoupled from runstate; the command layer uses its control methods (SkipStage).
 func runPipeline(ctx context.Context, recorder *runstate.Recorder, cfg applyConfig) error {
 	// Stage 1: Parse and validate the manifest.
-	manifestStage := recorder.Stage("manifest", "loading "+cfg.manifestPath)
-	parsedManifest, err := manifest.LoadManifest(cfg.manifestPath)
+	manifestStage := recorder.Stage("manifest", "loading "+strings.Join(cfg.manifestPaths, ", "))
+	parsedManifest, err := manifest.LoadManifests(cfg.manifestPaths)
 	if err != nil {
 		manifestStage.Fail(err)
 		return fmt.Errorf("manifest load failed: %w", err)
 	}
+	// cfg.fsid is the FSID resolved in pre-flight (manifest, --fsid, or local discovery); it is the
+	// authoritative target the rest of the pipeline verifies and keys against.
+	targetFSID := cfg.fsid
 	manifestStage.Done("parsed manifest",
-		slog.String("fsid", parsedManifest.TargetFSID),
+		slog.String("fsid", targetFSID),
 		slog.Int("hosts", len(parsedManifest.HostSpecs)),
 		slog.Int("services", len(parsedManifest.ServiceSpecs)),
 	)
 
-	// Stage 2: Idempotent cluster bootstrap.
-	bootstrapStage := recorder.Stage("bootstrap", "checking cluster bootstrap state")
+	// Stage 2: Idempotent cluster bootstrap. Skipped on a Day-2 apply (no ClusterSpec): the target
+	// cluster already exists and its identity is verified live in the connect stage below.
 	commandRunner := clients.NewHostCommandRunner()
-	bootstrapper := bootstrap.NewBootstrapper(commandRunner, recorder)
-	bootstrapResult, err := bootstrapper.EnsureClusterBootstrapped(ctx, parsedManifest)
-	if err != nil {
-		bootstrapStage.Fail(err)
-		return err
-	}
-	if bootstrapResult.AlreadyBootstrapped {
-		bootstrapStage.Done("cluster already bootstrapped", slog.String("fsid", bootstrapResult.FSID))
+	if parsedManifest.ClusterSpec == nil {
+		recorder.SkipStage("bootstrap", skipSummaryNoClusterSpec)
 	} else {
-		bootstrapStage.Done("bootstrapped cluster", slog.String("fsid", bootstrapResult.FSID))
+		bootstrapStage := recorder.Stage("bootstrap", "checking cluster bootstrap state")
+		bootstrapper := bootstrap.NewBootstrapper(commandRunner, recorder)
+		bootstrapResult, err := bootstrapper.EnsureClusterBootstrapped(ctx, parsedManifest)
+		if err != nil {
+			bootstrapStage.Fail(err)
+			return err
+		}
+		if bootstrapResult.AlreadyBootstrapped {
+			bootstrapStage.Done("cluster already bootstrapped", slog.String("fsid", bootstrapResult.FSID))
+		} else {
+			bootstrapStage.Done("bootstrapped cluster", slog.String("fsid", bootstrapResult.FSID))
+		}
 	}
 
-	// Stage 3: Cluster connection + live FSID verification.
+	// Stage 3: Cluster connection + live FSID verification against the resolved target FSID.
 	connectStage := recorder.Stage("connect", "connecting to cluster and verifying FSID")
 	clusterClient, err := clients.NewRADOSClusterClient(cfg.configPath, cfg.keyringPath, "admin")
 	if err != nil {
@@ -78,7 +91,7 @@ func runPipeline(ctx context.Context, recorder *runstate.Recorder, cfg applyConf
 	}
 	defer clusterClient.Close()
 
-	liveFSID, err := bootstrap.VerifyLiveClusterFSID(clusterClient, parsedManifest.TargetFSID)
+	liveFSID, err := bootstrap.VerifyLiveClusterFSID(clusterClient, targetFSID)
 	if err != nil {
 		connectStage.Fail(err)
 		return err
@@ -198,6 +211,9 @@ func manifestHasResources(parsedManifest *manifest.ParsedManifest) bool {
 // entirely (e.g. "resources" when none are declared) are not listed here.
 func skippedStageSummaries(parsedManifest *manifest.ParsedManifest) map[string]string {
 	skipped := map[string]string{}
+	if parsedManifest.ClusterSpec == nil {
+		skipped["bootstrap"] = skipSummaryNoClusterSpec
+	}
 	if manifestSkipsApply(parsedManifest) {
 		skipped["apply"] = skipSummaryNoSpecs
 	}

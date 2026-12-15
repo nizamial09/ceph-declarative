@@ -180,7 +180,19 @@ func (bootstrapper *Bootstrapper) discoverLocalMonitorFSIDs() ([]string, error) 
 	if dataDir == "" {
 		dataDir = defaultCephDataDir
 	}
+	return DiscoverLocalClusterFSIDsIn(dataDir)
+}
 
+// DiscoverLocalClusterFSIDs returns the FSIDs of Ceph clusters with a monitor on this host, using
+// the standard data directory. It is the source of truth for selecting a Day-2 target when no
+// ClusterSpec, --fsid, or ClusterRef pins one. A missing data directory yields an empty slice.
+func DiscoverLocalClusterFSIDs() ([]string, error) {
+	return DiscoverLocalClusterFSIDsIn(defaultCephDataDir)
+}
+
+// DiscoverLocalClusterFSIDsIn scans dataDir for FSID-named directories containing a monitor and
+// returns their names in lexical order. Exposed with an explicit directory so it is unit-testable.
+func DiscoverLocalClusterFSIDsIn(dataDir string) ([]string, error) {
 	entries, err := os.ReadDir(dataDir)
 	if err != nil {
 		if os.IsNotExist(err) {

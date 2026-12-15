@@ -1,8 +1,17 @@
 # 03 — Manifest & Validation
 
-The manifest is one or more YAML documents (`---`-separated) in a single file, or every
-`.yaml`/`.yml` file in a directory. Parsing lives in `internal/manifest/`; it stays strictly
-protocol-agnostic.
+The manifest is one or more YAML documents (`---`-separated). Inputs are supplied with a
+**repeatable** `-f` that accepts both files and directories (`-f cluster.yaml -f rgw/`). Each file is
+read directly; each directory is walked recursively in lexical order (`filepath.WalkDir`), collecting
+`.yaml`/`.yml` files (case-insensitive) while skipping hidden files, hidden directories, and
+non-YAML files (so a `README.md` beside the manifests is ignored). Resolved paths are deduplicated
+(by absolute path) with first-seen order preserved, and all documents across all inputs merge into a
+single `ParsedManifest`. An empty directory is an error. Parsing lives in `internal/manifest/`; it
+stays strictly protocol-agnostic.
+
+Every parsed item (`ClusterSpec`, `ClusterRef`, `HostSpec`, `ServiceSpec`, `RawResource`) records the
+`SourceFile` it came from. When more than one file (or any directory) is loaded, validation errors
+name the file alongside the 1-based document position (e.g. `rgw/buckets.yaml (document 2): ...`).
 
 ## Document kinds
 
@@ -12,7 +21,8 @@ both.
 
 | Document | Identified by | Parsed into |
 | --- | --- | --- |
-| Cluster definition | `kind: ClusterSpec` | `ClusterSpec` (typed) — exactly one allowed; `spec.fsid` required. |
+| Cluster definition | `kind: ClusterSpec` | `ClusterSpec` (typed) — at most one across all files; `spec.fsid` required. |
+| Cluster reference | `kind: ClusterRef` | FSID-only pin (strict decode, `spec.fsid` a valid UUID) for Day-2 manifests that target an existing cluster without a `ClusterSpec`. |
 | Host spec | `service_type: host` | `OrchestratorDocument` → `HostSpecs`. |
 | Service spec | `service_type: <other>` | `OrchestratorDocument` → `ServiceSpecs`. |
 | Logical resource | any other `kind:` | `RawResource{Kind, DocIndex, RawYAML}` → `Resources`. |
@@ -28,11 +38,23 @@ passthrough and `reservedBootstrapFlags` in `internal/bootstrap` (flags that hav
 
 ## FSID is the spine
 
-A single FSID must hold across all documents (`registerAndValidateFSID`); conflicting FSIDs are a
-parse error. The FSID keys the run-state directory and lock, and is re-verified three ways:
-the parsed manifest, the local monitor state during bootstrap, and the live `librados` connection
-(`VerifyLiveClusterFSID`). `ParsedManifest.ExpectedHosts()` returns the deduplicated set of
-hostnames (bootstrap host + every HostSpec, first-seen order) that the readiness gate waits on.
+A single normalized (lowercased) FSID must hold across all documents; conflicting FSIDs are a parse
+error that names both sources. The FSID may come from a `ClusterSpec`, one or more `ClusterRef`
+documents (which must all agree), or the `--fsid` flag. The FSID keys the run-state directory and
+lock, and is re-verified against the live `librados` connection (`VerifyLiveClusterFSID`).
+`ParsedManifest.ExpectedHosts()` returns the deduplicated set of hostnames (bootstrap host + every
+HostSpec, first-seen order) that the readiness gate waits on.
+
+### Resolving the target FSID (`cephdecl apply`)
+
+Pre-flight collects every explicit FSID — `--fsid`, `ClusterSpec.spec.fsid`, and each
+`ClusterRef.spec.fsid` — and requires them to agree (case-insensitive); a disagreement fails fast
+naming the conflicting sources. When no FSID is given explicitly and there is **no** `ClusterSpec`
+(a Day-2 / resource-only apply), the target is auto-detected from local cluster discovery
+(`bootstrap.DiscoverLocalClusterFSIDs`, which scans the Ceph data dir for a monitor): exactly one
+local cluster is selected automatically; zero fails with "include a `ClusterSpec` to bootstrap, or
+pass `--fsid`/`ClusterRef` to target an existing cluster"; two or more fails asking the operator to
+disambiguate with `--fsid` or a `ClusterRef`.
 
 ## Validation philosophy
 
@@ -53,8 +75,9 @@ hostnames (bootstrap host + every HostSpec, first-seen order) that the readiness
 
 ## Planned / Future
 
-- **Richer multi-file composition** (ordering/overlays across many files beyond "apply every file
-  in a directory") is **Planned / Future**.
-- **Apply-time `--fsid` targeting.** Today `apply` derives the FSID from the manifest, while
-  `status` accepts `--fsid`/`--manifest`. An explicit apply-time FSID-targeting model is
-  **Planned / Future**.
+- **Overlays / merging semantics** beyond additive composition — e.g. a later file patching or
+  overriding fields of an earlier document — are **Planned / Future**. Today multi-file composition
+  is purely additive: documents from all `-f` inputs are concatenated, and the only cross-file rules
+  are the single-`ClusterSpec` and single-FSID invariants.
+- **Deletion / pruning** of resources removed from the manifest remains **Planned / Future** (apply
+  is additive and create-if-absent; see [01](01-philosophy-and-scope.md)).

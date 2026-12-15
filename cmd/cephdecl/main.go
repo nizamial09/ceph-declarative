@@ -70,9 +70,13 @@ func parseLogFormat(raw string) (ui.Format, error) {
 
 func printUsage() {
 	fmt.Fprintf(os.Stderr, "Usage:\n"+
-		"  cephdecl apply -f <manifest.yaml> [--foreground] [--state-dir DIR]\n"+
-		"                 [--min-osds -1] [--host-batch-size 25] [--timeout 15m]\n"+
+		"  cephdecl apply -f <manifest.yaml|dir> [-f ...] [--fsid UUID] [--foreground]\n"+
+		"                 [--state-dir DIR] [--min-osds -1] [--host-batch-size 25] [--timeout 15m]\n"+
 		"                 [--log-level info] [--log-format text|json] [-v]\n"+
+		"      -f is repeatable and accepts files or directories (directories are walked for\n"+
+		"         .yaml/.yml, skipping hidden and non-YAML files like README.md). A Day-2 apply may\n"+
+		"         omit ClusterSpec and target an existing cluster via --fsid or a `kind: ClusterRef`\n"+
+		"         document; with neither, the single local cluster is auto-detected.\n"+
 		"  cephdecl status [--fsid UUID | --manifest <manifest.yaml>] [--state-dir DIR]\n"+
 		"                  [--watch|-w] [--json] [--services] [--events N] [-v]\n"+
 		"                  [--logs [--tail N] [--follow|-f]]\n"+

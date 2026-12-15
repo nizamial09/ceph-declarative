@@ -1,11 +1,14 @@
 package manifest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -23,63 +26,193 @@ type documentHeader struct {
 	} `yaml:"placement"`
 }
 
-// LoadManifest reads a single YAML file or all .yaml/.yml files in a directory
-// and routes every document into its corresponding deployment bucket.
+// uuidPattern matches a canonical 8-4-4-4-12 hex UUID (case-insensitive).
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// NormalizeFSID trims and lowercases an FSID so comparisons across sources (manifest, --fsid,
+// ClusterRef) are case-insensitive and run-state keying is stable.
+func NormalizeFSID(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+// ValidateUUID returns the normalized UUID or an error if raw is not a valid UUID.
+func ValidateUUID(raw string) (string, error) {
+	normalized := NormalizeFSID(raw)
+	if normalized == "" {
+		return "", fmt.Errorf("FSID is empty")
+	}
+	if !uuidPattern.MatchString(normalized) {
+		return "", fmt.Errorf("%q is not a valid UUID", raw)
+	}
+	return normalized, nil
+}
+
+// LoadManifest reads a single YAML file or every .yaml/.yml file in a directory and routes each
+// document into its deployment bucket. It is a convenience wrapper over LoadManifests.
 func LoadManifest(inputPath string) (*ParsedManifest, error) {
-	filePaths, err := collectYAMLFilePaths(inputPath)
+	return LoadManifests([]string{inputPath})
+}
+
+// LoadManifests reads and merges one or more inputs — each a regular YAML file or a directory of
+// YAML files — into a single ParsedManifest. Directories are walked in deterministic lexical order;
+// resolved file paths are deduplicated while preserving first-seen order. Every parsed item carries
+// the SourceFile it came from, and validation errors name the file when more than one file (or any
+// directory) was loaded.
+func LoadManifests(inputPaths []string) (*ParsedManifest, error) {
+	files, err := collectInputFiles(inputPaths)
 	if err != nil {
 		return nil, err
 	}
 
-	parsed := &ParsedManifest{}
+	state := &parseState{
+		parsed:    &ParsedManifest{},
+		multiFile: len(files) > 1 || anyFromDirectory(files),
+	}
 
-	for _, filePath := range filePaths {
-		if err := parseSingleYAMLFile(filePath, parsed); err != nil {
-			return nil, fmt.Errorf("failed to parse %s: %w", filePath, err)
+	for _, file := range files {
+		if err := state.parseFile(file); err != nil {
+			return nil, err
 		}
 	}
 
-	return parsed, nil
+	return state.parsed, nil
 }
 
-func collectYAMLFilePaths(inputPath string) ([]string, error) {
-	fileInfo, err := os.Stat(inputPath)
-	if err != nil {
-		return nil, fmt.Errorf("unable to access path %s: %w", inputPath, err)
+// resolvedFile is one YAML file to parse: absPath is used to read and deduplicate; displayPath is
+// the shorter, operator-facing path used in errors and stored as SourceFile.
+type resolvedFile struct {
+	absPath     string
+	displayPath string
+	fromDir     bool
+}
+
+func anyFromDirectory(files []resolvedFile) bool {
+	for _, file := range files {
+		if file.fromDir {
+			return true
+		}
+	}
+	return false
+}
+
+// collectInputFiles resolves every input path (file or directory) into an ordered, deduplicated
+// list of YAML files.
+func collectInputFiles(inputPaths []string) ([]resolvedFile, error) {
+	if len(inputPaths) == 0 {
+		return nil, fmt.Errorf("no manifest paths provided")
 	}
 
-	if !fileInfo.IsDir() {
-		return []string{inputPath}, nil
+	var files []resolvedFile
+	seen := make(map[string]bool)
+	appendFile := func(file resolvedFile) {
+		if seen[file.absPath] {
+			return
+		}
+		seen[file.absPath] = true
+		files = append(files, file)
 	}
 
-	entries, err := os.ReadDir(inputPath)
-	if err != nil {
-		return nil, fmt.Errorf("unable to read directory %s: %w", inputPath, err)
-	}
+	for _, inputPath := range inputPaths {
+		info, err := os.Stat(inputPath)
+		if err != nil {
+			return nil, fmt.Errorf("unable to access path %s: %w", inputPath, err)
+		}
 
-	var yamlPaths []string
-	for _, entry := range entries {
-		if entry.IsDir() {
+		if !info.IsDir() {
+			abs, err := filepath.Abs(inputPath)
+			if err != nil {
+				return nil, fmt.Errorf("failed to resolve path %s: %w", inputPath, err)
+			}
+			appendFile(resolvedFile{absPath: filepath.Clean(abs), displayPath: filepath.Clean(inputPath)})
 			continue
 		}
-		lowerName := strings.ToLower(entry.Name())
-		if strings.HasSuffix(lowerName, ".yaml") || strings.HasSuffix(lowerName, ".yml") {
-			yamlPaths = append(yamlPaths, filepath.Join(inputPath, entry.Name()))
+
+		dirFiles, err := collectDirectoryFiles(inputPath)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range dirFiles {
+			appendFile(file)
 		}
 	}
 
-	sort.Strings(yamlPaths)
-	if len(yamlPaths) == 0 {
-		return nil, fmt.Errorf("no .yaml or .yml files found in directory %s", inputPath)
-	}
-
-	return yamlPaths, nil
+	return files, nil
 }
 
-func parseSingleYAMLFile(filePath string, parsed *ParsedManifest) error {
-	fileHandle, err := os.Open(filePath)
+// collectDirectoryFiles walks a directory in lexical order and returns its .yaml/.yml files,
+// skipping hidden files and hidden directories. It errors if the directory contains no YAML files.
+func collectDirectoryFiles(dir string) ([]resolvedFile, error) {
+	var files []resolvedFile
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			// Skip hidden directories entirely (but never the input dir itself, even if its
+			// own name begins with a dot).
+			if path != dir && strings.HasPrefix(name, ".") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(name, ".") {
+			return nil
+		}
+		if !hasYAMLExtension(name) {
+			return nil
+		}
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return fmt.Errorf("failed to resolve path %s: %w", path, err)
+		}
+		display := path
+		if rel, relErr := filepath.Rel(dir, path); relErr == nil {
+			display = rel
+		}
+		files = append(files, resolvedFile{absPath: filepath.Clean(abs), displayPath: display, fromDir: true})
+		return nil
+	})
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("unable to read directory %s: %w", dir, err)
+	}
+	// WalkDir already visits lexically, but sort defensively so order is guaranteed.
+	sort.Slice(files, func(i, j int) bool { return files[i].displayPath < files[j].displayPath })
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no .yaml or .yml files found in directory %s", dir)
+	}
+	return files, nil
+}
+
+func hasYAMLExtension(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml")
+}
+
+// parseState accumulates the merged manifest and the source metadata needed for clear
+// cross-file conflict errors.
+type parseState struct {
+	parsed    *ParsedManifest
+	multiFile bool
+
+	clusterSpecSource string // label of the single allowed ClusterSpec
+	fsidValue         string // normalized target FSID shared across all documents
+	fsidSource        string // label of the first document that declared the FSID
+}
+
+// docLabel renders a stable, operator-facing reference to a document. When more than one file (or a
+// directory) was loaded it includes the source file; otherwise it is the bare document position.
+func (st *parseState) docLabel(display string, docIndex int) string {
+	if st.multiFile {
+		return fmt.Sprintf("%s (document %d)", display, docIndex)
+	}
+	return fmt.Sprintf("document %d", docIndex)
+}
+
+func (st *parseState) parseFile(file resolvedFile) error {
+	fileHandle, err := os.Open(file.absPath)
+	if err != nil {
+		return fmt.Errorf("failed to open %s: %w", file.displayPath, err)
 	}
 	defer fileHandle.Close()
 
@@ -88,44 +221,46 @@ func parseSingleYAMLFile(filePath string, parsed *ParsedManifest) error {
 
 	for {
 		var documentNode yaml.Node
-		err := decoder.Decode(&documentNode)
-		if errors.Is(err, io.EOF) {
+		decodeErr := decoder.Decode(&documentNode)
+		if errors.Is(decodeErr, io.EOF) {
 			break
 		}
-		if err != nil {
-			return fmt.Errorf("document %d decode error: %w", documentIndex, err)
+		if decodeErr != nil {
+			return fmt.Errorf("%s: decode error: %w", st.docLabel(file.displayPath, documentIndex+1), decodeErr)
 		}
 		documentIndex++
 
-		// Skip empty or comment-only YAML documents
+		// Skip empty or comment-only YAML documents.
 		if documentNode.Kind == 0 || len(documentNode.Content) == 0 || documentNode.Content[0].Tag == "!!null" {
 			continue
 		}
 
-		if err := routeDocumentNode(&documentNode, parsed, documentIndex); err != nil {
-			return fmt.Errorf("document %d validation error: %w", documentIndex, err)
+		if err := st.routeDocumentNode(&documentNode, file.displayPath, documentIndex); err != nil {
+			return err
 		}
 	}
 
 	return nil
 }
 
-func routeDocumentNode(documentNode *yaml.Node, parsed *ParsedManifest, documentIndex int) error {
+func (st *parseState) routeDocumentNode(documentNode *yaml.Node, display string, documentIndex int) error {
+	label := st.docLabel(display, documentIndex)
+
 	var header documentHeader
 	if err := documentNode.Decode(&header); err != nil {
-		return fmt.Errorf("failed to inspect document header: %w", err)
+		return fmt.Errorf("%s: failed to inspect document header: %w", label, err)
 	}
 
 	// A document is either a declarative kind or a native cephadm service spec, never both.
 	if header.Kind != "" && header.ServiceType != "" {
-		return fmt.Errorf("document declares both kind=%q and service_type=%q; it must be one or the other", header.Kind, header.ServiceType)
+		return fmt.Errorf("%s: declares both kind=%q and service_type=%q; it must be one or the other", label, header.Kind, header.ServiceType)
 	}
 
-	// Route native cephadm orchestrator specs (documents with service_type and no kind)
+	// Route native cephadm orchestrator specs (documents with service_type and no kind).
 	if header.ServiceType != "" {
 		rawYAML, err := yaml.Marshal(documentNode)
 		if err != nil {
-			return fmt.Errorf("failed to serialize orchestrator spec: %w", err)
+			return fmt.Errorf("%s: failed to serialize orchestrator spec: %w", label, err)
 		}
 
 		serviceName := header.ServiceType
@@ -137,68 +272,100 @@ func routeDocumentNode(documentNode *yaml.Node, parsed *ParsedManifest, document
 			ServiceType:    header.ServiceType,
 			ServiceID:      header.ServiceID,
 			ServiceName:    serviceName,
-			Hostname:       header.Hostname,        // set only for host specs
-			PlacementCount: header.Placement.Count, // 0 if omitted; readiness check uses cephadm's status.size
+			Hostname:       header.Hostname,
+			PlacementCount: header.Placement.Count,
 			RawYAML:        rawYAML,
+			SourceFile:     display,
 		}
 
 		if header.ServiceType == "host" {
-			parsed.HostSpecs = append(parsed.HostSpecs, orchDoc)
+			st.parsed.HostSpecs = append(st.parsed.HostSpecs, orchDoc)
 		} else {
-			parsed.ServiceSpecs = append(parsed.ServiceSpecs, orchDoc)
+			st.parsed.ServiceSpecs = append(st.parsed.ServiceSpecs, orchDoc)
 		}
 		return nil
 	}
 
-	// Route declarative resource kinds (ClusterSpec and later additions)
 	switch header.Kind {
 	case "ClusterSpec":
-		if parsed.ClusterSpec != nil {
-			return fmt.Errorf("multiple ClusterSpec documents found; only one is allowed")
+		if st.parsed.ClusterSpec != nil {
+			return fmt.Errorf("%s: multiple ClusterSpec documents found (first declared at %s); only one is allowed", label, st.clusterSpecSource)
 		}
 		var clusterSpec ClusterSpec
 		if err := documentNode.Decode(&clusterSpec); err != nil {
-			return fmt.Errorf("invalid ClusterSpec: %w", err)
+			return fmt.Errorf("%s: invalid ClusterSpec: %w", label, err)
 		}
-		if clusterSpec.Spec.FSID == "" {
-			return fmt.Errorf("ClusterSpec requires spec.fsid")
+		if strings.TrimSpace(clusterSpec.Spec.FSID) == "" {
+			return fmt.Errorf("%s: ClusterSpec requires spec.fsid", label)
 		}
-		if err := registerAndValidateFSID(parsed, clusterSpec.Spec.FSID); err != nil {
+		if err := st.registerFSID(clusterSpec.Spec.FSID, label); err != nil {
 			return err
 		}
-		parsed.ClusterSpec = &clusterSpec
+		st.clusterSpecSource = label
+		st.parsed.ClusterSpec = &clusterSpec
+
+	case "ClusterRef":
+		var clusterRef ClusterRef
+		if err := strictDecode(documentNode, &clusterRef); err != nil {
+			return fmt.Errorf("%s: invalid ClusterRef: %w", label, err)
+		}
+		normalized, err := ValidateUUID(clusterRef.Spec.FSID)
+		if err != nil {
+			return fmt.Errorf("%s: ClusterRef has invalid spec.fsid: %w", label, err)
+		}
+		if err := st.registerFSID(normalized, label); err != nil {
+			return err
+		}
 
 	case "":
-		return fmt.Errorf("unsupported document: it has neither a recognized kind nor a service_type")
+		return fmt.Errorf("%s: unsupported document: it has neither a recognized kind nor a service_type", label)
 
 	default:
-		// Any other kind is a generic declarative resource. The core parser does not
-		// interpret it; a registered resource provider claims and validates it later.
+		// Any other kind is a generic declarative resource. The core parser does not interpret it;
+		// a registered resource provider claims and validates it later.
 		rawYAML, err := yaml.Marshal(documentNode)
 		if err != nil {
-			return fmt.Errorf("failed to serialize %q resource: %w", header.Kind, err)
+			return fmt.Errorf("%s: failed to serialize %q resource: %w", label, header.Kind, err)
 		}
-		parsed.Resources = append(parsed.Resources, RawResource{
-			Kind:     header.Kind,
-			DocIndex: documentIndex,
-			RawYAML:  rawYAML,
+		st.parsed.Resources = append(st.parsed.Resources, RawResource{
+			Kind:       header.Kind,
+			DocIndex:   documentIndex,
+			RawYAML:    rawYAML,
+			SourceFile: display,
 		})
 	}
 
 	return nil
 }
 
-func registerAndValidateFSID(parsed *ParsedManifest, fsid string) error {
-	trimmedFSID := strings.TrimSpace(fsid)
-	if trimmedFSID == "" {
+// registerFSID records the normalized target FSID and rejects any later document that disagrees,
+// naming both conflicting sources.
+func (st *parseState) registerFSID(rawFSID, sourceLabel string) error {
+	normalized := NormalizeFSID(rawFSID)
+	if normalized == "" {
 		return nil
 	}
-	if parsed.TargetFSID == "" {
-		parsed.TargetFSID = trimmedFSID
+	if st.fsidValue == "" {
+		st.fsidValue = normalized
+		st.fsidSource = sourceLabel
+		st.parsed.TargetFSID = normalized
 		return nil
 	}
-	if parsed.TargetFSID != trimmedFSID {
-		return fmt.Errorf("conflicting cluster FSIDs detected: %q vs %q", parsed.TargetFSID, trimmedFSID)
+	if st.fsidValue != normalized {
+		return fmt.Errorf("conflicting cluster FSIDs: %s declares %q but %s declares %q",
+			st.fsidSource, st.fsidValue, sourceLabel, normalized)
 	}
 	return nil
+}
+
+// strictDecode decodes a YAML node into target with KnownFields enabled, so an unknown or
+// misspelled field fails fast instead of being silently ignored.
+func strictDecode(node *yaml.Node, target any) error {
+	raw, err := yaml.Marshal(node)
+	if err != nil {
+		return err
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(raw))
+	decoder.KnownFields(true)
+	return decoder.Decode(target)
 }
