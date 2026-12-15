@@ -31,7 +31,9 @@ to the user first, not a silent workaround):
   `internal/manifest`, `internal/orchestrator`, `internal/preconditions`, `internal/runstate`.
 - Strict manifest decoding (`KnownFields(true)`) with 1-based `DocIndex` in errors.
 - Fail-fast foreground pre-flight validation before any worker detaches.
-- Idempotent check-then-reconcile; never rotate keys or silently mutate immutable fields.
+- Create-if-absent resource provisioning (v1): `Get*` first, create when absent, leave existing
+  objects untouched; never rotate keys. New providers must NOT implement update/delete of existing
+  resources unless the user explicitly asks — in-place updates and deletions are Planned / Future.
 - Zero secret leakage into `state.json`, `events.jsonl`, logs, errors, or worker argv.
 - Offline, cluster-free unit tests; run `-race` on concurrency-sensitive packages.
 - Docs use prose/tables/snippets only — no Mermaid, no ASCII box-art.

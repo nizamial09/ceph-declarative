@@ -80,10 +80,15 @@ spec:
 ### Logical resources (post-readiness)
 
 Beyond native cephadm specs, a manifest may declare logical resources that are provisioned
-only after the cluster is ready (an extra "resources" stage). The first supported kind is
-`RGWUser`, reconciled over the RGW Admin Ops API. `cephdecl` provisions a dedicated
-`cephdecl-admin` system user automatically, discovers a running RGW endpoint (honoring TLS),
-and reconciles each user idempotently (create-or-update; existing keys are never rotated):
+only after the cluster is ready (an extra "resources" stage). The currently supported kinds are
+`RGWAccount`, `RGWAccountUser`, and `RGWUser`, provisioned over the RGW Admin Ops API. `cephdecl`
+provisions a dedicated `cephdecl-admin` system user automatically and discovers a running RGW
+endpoint (honoring TLS).
+
+Provisioning is **create-if-absent and idempotent**: a declared resource that does not exist is
+created; one that already exists is left untouched, so re-running `apply` is safe. Editing an
+existing resource by changing the manifest, and deleting a resource by removing it, are planned for
+future versions. Here is a standalone `RGWUser`:
 
 ```yaml
 ---
@@ -100,9 +105,10 @@ spec:
 ```
 
 For RGW IAM accounts, declare the account with `RGWAccount` and its members with
-`RGWAccountUser` in the same manifest. `cephdecl` reconciles accounts before their users, keeps
-an account's `tenant` immutable, and never moves a user between accounts. An `RGWAccountUser`
-may also reference an `account_id` for an account that already exists on the cluster:
+`RGWAccountUser` in the same manifest. `cephdecl` creates accounts before their users, and before
+creating a new account user it verifies the target account exists and its tenant matches. An
+`RGWAccountUser` may also reference an `account_id` for an account that already exists on the
+cluster:
 
 ```yaml
 ---

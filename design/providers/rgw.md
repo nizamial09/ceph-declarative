@@ -52,10 +52,10 @@ raw mon/mgr + orchestrator queries it needs, type-asserted from `env.ClusterClie
 
 ## Resource Kinds & Invariants
 
-| Kind | Required | Key invariants |
+| Kind | Required | Key invariants (at create) |
 | --- | --- | --- |
-| `RGWAccount` | `id` (`^RGW[0-9]{17}$`), `name` | `tenant` is immutable once created; `email` globally unique (case-insensitive); `max_*` limits `>= -1`. |
-| `RGWAccountUser` | `uid`, `display_name`, `account_id` | `display_name` is an IAM UserName (`^[\w+=,.@-]+$`, no spaces); `tenant`/`service_id` must match its account; a user is never moved between accounts. |
+| `RGWAccount` | `id` (`^RGW[0-9]{17}$`), `name` | `email` globally unique (case-insensitive); `max_*` limits `>= -1`. |
+| `RGWAccountUser` | `uid`, `display_name`, `account_id` | `display_name` is an IAM UserName (`^[\w+=,.@-]+$`, no spaces); `tenant`/`service_id` must match its account. |
 | `RGWUser` | `uid`, `display_name` | Standalone user; `(tenant, uid)` unique across both user kinds. |
 
 Cross-resource pre-flight (`Validate`): duplicate account `id`/`email`, account↔user `tenant` and
@@ -65,19 +65,26 @@ A user referencing an `account_id` **not** declared in the manifest is allowed a
 
 ## Reconciliation & Idempotency
 
+Provisioning is **create-if-absent** (v1). Existing cluster objects are never modified or deleted
+from the manifest; in-place updates are **Planned / Future**
+(see [../01-philosophy-and-scope.md](../01-philosophy-and-scope.md)).
+
 - **Order:** accounts → account users → standalone users, per endpoint. A reconciled account is
-  cached (`accountVerifier`) so dependent users reuse it without a redundant `GetAccount`.
-- **Check-then-reconcile:** `GetAccount`/`GetUser` first; create on not-found; `ModifyAccount`/
-  `ModifyUser` only when a declared mutable field differs. A converged re-run makes no mutating
-  calls.
+  cached (`accountVerifier`) so a dependent user's create-time check reuses it without a redundant
+  `GetAccount`.
+- **Create-if-absent:** `GetAccount`/`GetUser` first. On not-found, create with the declared fields
+  and count it as `created`. If it already exists, leave it untouched, count it as
+  `already exists`, and continue — so a re-run makes zero mutating calls. The provider holds no
+  `Modify*`/`AddUserCap` methods.
+- **Pre-create check only:** before creating a new `RGWAccountUser`, the target account's existence
+  and tenant are verified (an absent or tenant-mismatched account is a hard error). When the user
+  already exists, nothing is checked or changed.
 - **Not-found classification:** a missing account surfaces as `NoSuchKey` on current Ceph; the
   provider treats the `admin.ErrNoSuchKey` sentinel (plus text fallbacks) as "create it".
-- **Key semantics:** `generate_key` defaults to `true` on **create** only; reconciliation never
-  passes `GenerateKey` on modify, so existing keys are never rotated.
-- **Immutability:** changing an account's `tenant`, or an existing user's `account_id`, is a hard
-  error with an actionable message — never a silent rewrite.
+- **Key semantics:** `generate_key` defaults to `true` on **create** only; keys of existing users
+  are never rotated (there is no modify path).
 - **Summary:** a concise combined stage summary omits zero-count types, e.g.
-  `reconciled 1 RGW account (1 created), 2 RGW account users (2 created)`.
+  `reconciled 1 RGW account (1 created), 2 RGW account users (1 created, 1 already exists)`.
 
 ## Testing Strategy
 
@@ -85,5 +92,6 @@ All tests are offline and `-race` clean, using in-package fakes for `rgwAdminCli
 `clusterCommander`, `CommandRunner`, and a recording `ui.Reporter`. Coverage spans: standalone and
 cross-resource validation; `cephdecl-admin` bootstrap (reuse / create / cap-upgrade / fallback) with
 assertions that keys never appear in output or errors; endpoint & TLS discovery (filter, missing
-daemon, CA configuration, IPv6); and reconciliation (create, idempotent no-op, drift, immutability
-errors, ordering with account declared after its users). No test touches a live cluster.
+daemon, CA configuration, IPv6); and reconciliation (create, existing-left-untouched even when
+declared fields differ, missing/tenant-mismatched account errors on create, and ordering with the
+account declared after its users). No test touches a live cluster.

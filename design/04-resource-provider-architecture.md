@@ -42,12 +42,17 @@ shared interface. (The concrete `*clients.RADOSClusterClient` carries generic `M
 
 ## Reconciliation invariants
 
-- **Check-then-reconcile idempotency.** Look up current state first; create when absent; modify
-  only when a declared mutable field actually differs. A second apply of an unchanged manifest must
-  make zero mutating calls.
-- **Never rotate keys or mutate immutable fields silently.** Credentials are generated at creation
-  only; reconciliation never regenerates them. Immutable fields (e.g. an account's tenant, a user's
-  account membership) are enforced as hard errors, not silently rewritten.
+- **Create-if-absent (v1).** Look up current state first (`Get*`); create the resource when it is
+  absent; if it already exists, leave it untouched and continue cleanly. A provider does **not**
+  update or delete existing cluster objects from the manifest in v1. A second apply of the same
+  manifest must therefore make zero mutating calls (every resource already exists). In-place
+  updates and deletions are **Planned / Future** (see
+  [01-philosophy-and-scope.md](01-philosophy-and-scope.md)).
+- **Never rotate keys.** Credentials are generated at creation only; reconciliation never
+  regenerates or rewrites them.
+- **Pre-create safety checks are allowed, mutations are not.** A provider may verify preconditions
+  before *creating* a resource (e.g. that a referenced parent exists and its immutable attributes
+  match), but it must not mutate an existing object to fix drift.
 - **Explicit dependency ordering within a provider.** When kinds depend on each other, the provider
   reconciles them in a fixed order and caches intermediate lookups per endpoint, rather than
   relying on manifest document order.
@@ -62,6 +67,6 @@ shared interface. (The concrete `*clients.RADOSClusterClient` carries generic `M
 Every external effect sits behind a **small internal interface** defined in the provider package
 (e.g. a trimmed admin-API client, a narrow cluster-command interface). Tests supply fakes and run
 fully offline — table-driven, no live Ceph, and `-race` clean. A provider should have thorough unit
-coverage of its validation, reconciliation (create / no-op / drift / error), and
+coverage of its validation, reconciliation (create / already-exists-left-untouched / error), and
 credential/endpoint discovery paths without a cluster. See [providers/rgw.md](providers/rgw.md) for
 the worked example and the template to copy for new providers.

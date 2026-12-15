@@ -80,7 +80,7 @@ func TestProviderApplyReconcilesAndReportsWithoutLeakingSecrets(t *testing.T) {
 	}
 
 	output := reporter.all()
-	if !strings.Contains(output, "reconciled 2 RGW users (1 created, 1 unchanged)") {
+	if !strings.Contains(output, "reconciled 2 RGW users (1 created, 1 already exists)") {
 		t.Fatalf("missing/incorrect summary in output:\n%s", output)
 	}
 	// Hard invariant: no key material ever reaches the reporter.
@@ -191,13 +191,10 @@ func TestProviderApplyAccountsIdempotentReRun(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if len(fakeAdmin.modifiedAccounts) != 0 {
-		t.Fatalf("ModifyAccount must not be called on an idempotent re-run: %+v", fakeAdmin.modifiedAccounts)
-	}
 	if len(fakeAdmin.createdAccounts) != 0 || len(fakeAdmin.created) != 0 {
-		t.Fatal("nothing should be created on a converged re-run")
+		t.Fatal("nothing should be created on a converged re-run (create-if-absent)")
 	}
-	if !strings.Contains(reporter.all(), "reconciled 1 RGW account (1 unchanged), 1 RGW account user (1 unchanged)") {
+	if !strings.Contains(reporter.all(), "reconciled 1 RGW account (1 already exists), 1 RGW account user (1 already exists)") {
 		t.Fatalf("unexpected summary:\n%s", reporter.all())
 	}
 }

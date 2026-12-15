@@ -111,17 +111,11 @@ type fakeAdminClient struct {
 	getUser          func(uid string) (admin.User, error)
 	getAccount       func(accountID string) (admin.Account, error)
 	createErr        error
-	modifyErr        error
-	addCapErr        error
 	createAccountErr error
-	modifyAccountErr error
 	created          []admin.User
-	modified         []admin.User
-	addedCaps        []string
 	getCalls         int
 	accountGets      []string
 	createdAccounts  []admin.Account
-	modifiedAccounts []admin.Account
 }
 
 func (f *fakeAdminClient) GetUser(_ context.Context, user admin.User) (admin.User, error) {
@@ -148,36 +142,12 @@ func (f *fakeAdminClient) CreateAccount(_ context.Context, account admin.Account
 	return account, nil
 }
 
-func (f *fakeAdminClient) ModifyAccount(_ context.Context, account admin.Account) (admin.Account, error) {
-	if f.modifyAccountErr != nil {
-		return admin.Account{}, f.modifyAccountErr
-	}
-	f.modifiedAccounts = append(f.modifiedAccounts, account)
-	return account, nil
-}
-
 func (f *fakeAdminClient) CreateUser(_ context.Context, user admin.User) (admin.User, error) {
 	if f.createErr != nil {
 		return admin.User{}, f.createErr
 	}
 	f.created = append(f.created, user)
 	return user, nil
-}
-
-func (f *fakeAdminClient) ModifyUser(_ context.Context, user admin.User) (admin.User, error) {
-	if f.modifyErr != nil {
-		return admin.User{}, f.modifyErr
-	}
-	f.modified = append(f.modified, user)
-	return user, nil
-}
-
-func (f *fakeAdminClient) AddUserCap(_ context.Context, uid, caps string) ([]admin.UserCapSpec, error) {
-	if f.addCapErr != nil {
-		return nil, f.addCapErr
-	}
-	f.addedCaps = append(f.addedCaps, uid+":"+caps)
-	return nil, nil
 }
 
 // recordingReporter captures every message and attribute value emitted, so tests can assert

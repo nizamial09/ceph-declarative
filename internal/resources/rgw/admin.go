@@ -31,14 +31,15 @@ type clusterCommander interface {
 
 // rgwAdminClient is the subset of the go-ceph Admin Ops API the provider uses, wrapped so
 // reconciliation can be unit-tested without a live RGW. *admin.API satisfies it directly.
+//
+// v1 provisioning is create-if-absent only (see design/04-resource-provider-architecture.md), so
+// this interface intentionally exposes no Modify*/AddUserCap methods: existing resources are left
+// untouched. In-place updates are Planned / Future.
 type rgwAdminClient interface {
 	GetUser(ctx context.Context, user admin.User) (admin.User, error)
 	CreateUser(ctx context.Context, user admin.User) (admin.User, error)
-	ModifyUser(ctx context.Context, user admin.User) (admin.User, error)
-	AddUserCap(ctx context.Context, uid, caps string) ([]admin.UserCapSpec, error)
 	GetAccount(ctx context.Context, accountID string) (admin.Account, error)
 	CreateAccount(ctx context.Context, account admin.Account) (admin.Account, error)
-	ModifyAccount(ctx context.Context, account admin.Account) (admin.Account, error)
 }
 
 // adminCaps is the capability set granted to cephdecl-admin on creation. It includes

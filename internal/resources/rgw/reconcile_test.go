@@ -11,6 +11,8 @@ import (
 
 func boolPtr(b bool) *bool { return &b }
 
+func int64Ptr(v int64) *int64 { return &v }
+
 func TestReconcileCreatesWhenAbsent(t *testing.T) {
 	client := &fakeAdminClient{
 		getUser: func(string) (admin.User, error) { return admin.User{}, admin.ErrNoSuchUser },
@@ -47,85 +49,27 @@ func TestReconcileCreateRespectsGenerateKeyFalse(t *testing.T) {
 	}
 }
 
-func TestReconcileNoOpWhenUnchanged(t *testing.T) {
-	existing := admin.User{
-		ID:          "app",
-		DisplayName: "App User",
-		Email:       "a@b.c",
-		MaxBuckets:  intPointer(1000),
-		Suspended:   intPointer(0),
-	}
+// Create-if-absent: an existing user is left completely untouched even when the declared spec
+// differs from the live object. No create (or any mutation) is attempted.
+func TestReconcileExistingUserLeftUntouched(t *testing.T) {
+	existing := admin.User{ID: "app", DisplayName: "Live Name", MaxBuckets: intPointer(10)}
 	client := &fakeAdminClient{
 		getUser: func(string) (admin.User, error) { return existing, nil },
 	}
-	spec := rgwUserSpec{
-		UID:         "app",
-		DisplayName: "App User",
-		Email:       "a@b.c",
-		MaxBuckets:  intPointer(1000),
-		Suspended:   boolPtr(false),
-	}
+	// Spec deliberately differs from the live user.
+	spec := rgwUserSpec{UID: "app", DisplayName: "Declared Name", MaxBuckets: intPointer(999), Caps: "buckets=read"}
 
 	outcome, err := reconcileUser(context.Background(), client, spec)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if outcome != outcomeUnchanged {
-		t.Fatalf("expected unchanged, got %v", outcome)
+	if outcome != outcomeExists {
+		t.Fatalf("expected existing, got %v", outcome)
 	}
-	if len(client.modified) != 0 {
-		t.Fatalf("ModifyUser must not be called when nothing drifts, got %d calls", len(client.modified))
-	}
-	if len(client.addedCaps) != 0 {
-		t.Fatal("AddUserCap must not be called when no caps declared")
+	if len(client.created) != 0 {
+		t.Fatalf("CreateUser must not be called for an existing user, got %d", len(client.created))
 	}
 }
-
-func TestReconcileUpdatesOnDrift(t *testing.T) {
-	existing := admin.User{ID: "app", DisplayName: "Old Name", MaxBuckets: intPointer(10)}
-	client := &fakeAdminClient{
-		getUser: func(string) (admin.User, error) { return existing, nil },
-	}
-	spec := rgwUserSpec{UID: "app", DisplayName: "New Name", MaxBuckets: intPointer(50)}
-
-	outcome, err := reconcileUser(context.Background(), client, spec)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome != outcomeUpdated {
-		t.Fatalf("expected updated, got %v", outcome)
-	}
-	if len(client.modified) != 1 {
-		t.Fatalf("expected one ModifyUser call, got %d", len(client.modified))
-	}
-	if client.modified[0].DisplayName != "New Name" {
-		t.Fatalf("drift did not carry new display name: %+v", client.modified[0])
-	}
-	if client.modified[0].MaxBuckets == nil || *client.modified[0].MaxBuckets != 50 {
-		t.Fatalf("drift did not carry new max_buckets: %+v", client.modified[0])
-	}
-}
-
-func TestReconcileAddsMissingCaps(t *testing.T) {
-	existing := admin.User{ID: "app", DisplayName: "App"}
-	client := &fakeAdminClient{
-		getUser: func(string) (admin.User, error) { return existing, nil },
-	}
-	spec := rgwUserSpec{UID: "app", DisplayName: "App", Caps: "buckets=read;users=*"}
-
-	outcome, err := reconcileUser(context.Background(), client, spec)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome != outcomeUpdated {
-		t.Fatalf("expected updated, got %v", outcome)
-	}
-	if len(client.addedCaps) != 1 || client.addedCaps[0] != "app:buckets=read;users=*" {
-		t.Fatalf("unexpected AddUserCap calls: %v", client.addedCaps)
-	}
-}
-
-func int64Ptr(v int64) *int64 { return &v }
 
 func TestReconcileAccountCreatesWhenAbsent(t *testing.T) {
 	client := &fakeAdminClient{
@@ -188,58 +132,28 @@ func TestReconcileAccountCreatesOnNoSuchKey(t *testing.T) {
 	}
 }
 
-func TestReconcileAccountNoOpWhenUnchanged(t *testing.T) {
-	existing := admin.Account{ID: "RGW00000000000000001", Name: "analytics", Email: "a@b.c", MaxUsers: int64Ptr(10)}
+// Create-if-absent: an existing account is left untouched (even with differing fields/tenant) and
+// returned so the caller can seed the verifier cache. No create is attempted.
+func TestReconcileAccountExistingLeftUntouched(t *testing.T) {
+	existing := admin.Account{ID: "RGW00000000000000001", Name: "live", Tenant: "prod", MaxUsers: int64Ptr(5)}
 	client := &fakeAdminClient{
 		getAccount: func(string) (admin.Account, error) { return existing, nil },
 	}
-	spec := rgwAccountSpec{ID: "RGW00000000000000001", Name: "analytics", Email: "a@b.c", MaxUsers: int64Ptr(10)}
+	// Spec differs (name, tenant, limit) — must still be ignored.
+	spec := rgwAccountSpec{ID: "RGW00000000000000001", Name: "declared", Tenant: "dev", MaxUsers: int64Ptr(50)}
 
-	outcome, _, err := reconcileAccount(context.Background(), client, spec)
+	outcome, account, err := reconcileAccount(context.Background(), client, spec)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if outcome != outcomeUnchanged {
-		t.Fatalf("expected unchanged, got %v", outcome)
+	if outcome != outcomeExists {
+		t.Fatalf("expected existing, got %v", outcome)
 	}
-	if len(client.modifiedAccounts) != 0 {
-		t.Fatalf("ModifyAccount must not be called when converged: %+v", client.modifiedAccounts)
+	if len(client.createdAccounts) != 0 {
+		t.Fatalf("CreateAccount must not be called for an existing account, got %d", len(client.createdAccounts))
 	}
-}
-
-func TestReconcileAccountUpdatesOnDrift(t *testing.T) {
-	existing := admin.Account{ID: "RGW00000000000000001", Name: "old", MaxUsers: int64Ptr(5)}
-	client := &fakeAdminClient{
-		getAccount: func(string) (admin.Account, error) { return existing, nil },
-	}
-	spec := rgwAccountSpec{ID: "RGW00000000000000001", Name: "new", MaxUsers: int64Ptr(20)}
-
-	outcome, _, err := reconcileAccount(context.Background(), client, spec)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome != outcomeUpdated || len(client.modifiedAccounts) != 1 {
-		t.Fatalf("expected one ModifyAccount call, got outcome=%v modified=%d", outcome, len(client.modifiedAccounts))
-	}
-	mod := client.modifiedAccounts[0]
-	if mod.Name != "new" || mod.MaxUsers == nil || *mod.MaxUsers != 20 {
-		t.Fatalf("drift did not carry declared fields: %+v", mod)
-	}
-}
-
-func TestReconcileAccountRejectsTenantChange(t *testing.T) {
-	existing := admin.Account{ID: "RGW00000000000000001", Name: "a", Tenant: "prod"}
-	client := &fakeAdminClient{
-		getAccount: func(string) (admin.Account, error) { return existing, nil },
-	}
-	spec := rgwAccountSpec{ID: "RGW00000000000000001", Name: "a", Tenant: "dev"}
-
-	_, _, err := reconcileAccount(context.Background(), client, spec)
-	if err == nil || !strings.Contains(err.Error(), "tenant cannot be changed") {
-		t.Fatalf("expected tenant-immutability error, got %v", err)
-	}
-	if len(client.modifiedAccounts) != 0 {
-		t.Fatal("must not modify an account whose tenant change is rejected")
+	if account.Name != "live" || account.Tenant != "prod" {
+		t.Fatalf("expected the live account returned unchanged, got %+v", account)
 	}
 }
 
@@ -330,77 +244,30 @@ func TestReconcileAccountUserCreatesNonRoot(t *testing.T) {
 	}
 }
 
-func TestReconcileAccountUserNoOpWhenUnchanged(t *testing.T) {
-	existing := admin.User{ID: "app", DisplayName: "app", AccountID: "RGW00000000000000001"}
+// Create-if-absent: an existing account user is left untouched even if its declared account/fields
+// differ. No create is attempted, and the account is not even verified (nothing to create).
+func TestReconcileAccountUserExistingLeftUntouched(t *testing.T) {
+	existing := admin.User{ID: "app", DisplayName: "live", AccountID: "RGW00000000000000009"}
 	client := &fakeAdminClient{
 		getUser: func(string) (admin.User, error) { return existing, nil },
+		getAccount: func(string) (admin.Account, error) {
+			t.Fatal("GetAccount must not be called when the account user already exists")
+			return admin.Account{}, nil
+		},
 	}
-	spec := accountUserSpec("app", "RGW00000000000000001", false)
+	// Declares a different account_id and name; both must be ignored.
+	spec := accountUserSpec("app", "RGW00000000000000001", true)
+	spec.DisplayName = "declared"
 
 	outcome, err := reconcileAccountUser(context.Background(), client, spec, newAccountVerifier(client))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if outcome != outcomeUnchanged {
-		t.Fatalf("expected unchanged, got %v", outcome)
+	if outcome != outcomeExists {
+		t.Fatalf("expected existing, got %v", outcome)
 	}
-	if len(client.modified) != 0 {
-		t.Fatalf("ModifyUser must not be called when nothing drifts: %+v", client.modified)
-	}
-}
-
-func TestReconcileAccountUserDriftDoesNotRotateKeys(t *testing.T) {
-	existing := admin.User{ID: "app", DisplayName: "old", AccountID: "RGW00000000000000001"}
-	client := &fakeAdminClient{
-		getUser: func(string) (admin.User, error) { return existing, nil },
-	}
-	spec := accountUserSpec("app", "RGW00000000000000001", false)
-	spec.DisplayName = "new"
-
-	outcome, err := reconcileAccountUser(context.Background(), client, spec, newAccountVerifier(client))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome != outcomeUpdated || len(client.modified) != 1 {
-		t.Fatalf("expected one ModifyUser call, got outcome=%v modified=%d", outcome, len(client.modified))
-	}
-	if client.modified[0].GenerateKey != nil {
-		t.Fatal("ModifyUser must never set GenerateKey (no key rotation)")
-	}
-}
-
-func TestReconcileAccountUserAdoptsStandaloneUser(t *testing.T) {
-	existing := admin.User{ID: "app", DisplayName: "app"} // no AccountID yet
-	client := &fakeAdminClient{
-		getUser: func(string) (admin.User, error) { return existing, nil },
-	}
-	spec := accountUserSpec("app", "RGW00000000000000001", false)
-
-	outcome, err := reconcileAccountUser(context.Background(), client, spec, newAccountVerifier(client))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome != outcomeUpdated || len(client.modified) != 1 {
-		t.Fatalf("expected adoption via ModifyUser, got outcome=%v modified=%d", outcome, len(client.modified))
-	}
-	if client.modified[0].AccountID != "RGW00000000000000001" {
-		t.Fatalf("adoption did not set account id: %+v", client.modified[0])
-	}
-}
-
-func TestReconcileAccountUserRejectsAccountChange(t *testing.T) {
-	existing := admin.User{ID: "app", DisplayName: "app", AccountID: "RGW00000000000000009"}
-	client := &fakeAdminClient{
-		getUser: func(string) (admin.User, error) { return existing, nil },
-	}
-	spec := accountUserSpec("app", "RGW00000000000000001", false)
-
-	_, err := reconcileAccountUser(context.Background(), client, spec, newAccountVerifier(client))
-	if err == nil || !strings.Contains(err.Error(), "cannot be moved") {
-		t.Fatalf("expected account-change rejection, got %v", err)
-	}
-	if len(client.modified) != 0 {
-		t.Fatal("must not modify a user whose account change is rejected")
+	if len(client.created) != 0 {
+		t.Fatalf("CreateUser must not be called for an existing account user, got %d", len(client.created))
 	}
 }
 
@@ -416,29 +283,5 @@ func TestAccountVerifierCachesPerAccount(t *testing.T) {
 	}
 	if len(client.accountGets) != 1 {
 		t.Fatalf("expected GetAccount to be called once (cached), got %d", len(client.accountGets))
-	}
-}
-
-func TestReconcileSkipsSatisfiedCaps(t *testing.T) {
-	existing := admin.User{
-		ID:          "app",
-		DisplayName: "App",
-		Caps:        []admin.UserCapSpec{{Type: "buckets", Perm: "read"}, {Type: "users", Perm: "*"}},
-	}
-	client := &fakeAdminClient{
-		getUser: func(string) (admin.User, error) { return existing, nil },
-	}
-	// "users=read" is satisfied by existing "users=*".
-	spec := rgwUserSpec{UID: "app", DisplayName: "App", Caps: "buckets=read;users=read"}
-
-	outcome, err := reconcileUser(context.Background(), client, spec)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if outcome != outcomeUnchanged {
-		t.Fatalf("expected unchanged, got %v", outcome)
-	}
-	if len(client.addedCaps) != 0 {
-		t.Fatalf("satisfied caps must not be re-added: %v", client.addedCaps)
 	}
 }

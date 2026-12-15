@@ -291,15 +291,13 @@ func (p *Provider) Apply(ctx context.Context, env resources.Env, claimed []manif
 	return nil
 }
 
-// reportOutcome emits a reporter event for created/updated outcomes (unchanged stays quiet).
+// reportOutcome emits a reporter event when a resource is created (an already-existing resource
+// stays quiet; its count is reflected in the stage summary).
 func reportOutcome(reporter interface {
 	Event(string, ...slog.Attr)
 }, outcome reconcileOutcome, kindLabel, id string) {
-	switch outcome {
-	case outcomeCreated:
+	if outcome == outcomeCreated {
 		reporter.Event("created "+kindLabel, slog.String("id", id))
-	case outcomeUpdated:
-		reporter.Event("updated "+kindLabel, slog.String("id", id))
 	}
 }
 
@@ -346,17 +344,15 @@ func groupByService(parsed claimedSpecs) []serviceGroup {
 
 // reconcileTally accumulates per-outcome counts for one resource type.
 type reconcileTally struct {
-	created, updated, unchanged int
+	created, existing int
 }
 
 func (t *reconcileTally) record(outcome reconcileOutcome) {
 	switch outcome {
 	case outcomeCreated:
 		t.created++
-	case outcomeUpdated:
-		t.updated++
-	case outcomeUnchanged:
-		t.unchanged++
+	case outcomeExists:
+		t.existing++
 	}
 }
 
@@ -369,7 +365,7 @@ type summaryType struct {
 
 // reconcileSummary renders a concise combined summary across resource types, omitting types with
 // a zero total and prefixing with "reconciled", e.g.
-// "reconciled 1 RGW account (1 created), 2 RGW account users (2 created)".
+// "reconciled 1 RGW account (1 created), 2 RGW account users (1 created, 1 already exists)".
 func reconcileSummary(types ...summaryType) string {
 	var segments []string
 	for _, entry := range types {
@@ -384,11 +380,8 @@ func reconcileSummary(types ...summaryType) string {
 		if entry.tally.created > 0 {
 			outcomes = append(outcomes, fmt.Sprintf("%d created", entry.tally.created))
 		}
-		if entry.tally.updated > 0 {
-			outcomes = append(outcomes, fmt.Sprintf("%d updated", entry.tally.updated))
-		}
-		if entry.tally.unchanged > 0 {
-			outcomes = append(outcomes, fmt.Sprintf("%d unchanged", entry.tally.unchanged))
+		if entry.tally.existing > 0 {
+			outcomes = append(outcomes, fmt.Sprintf("%d already exists", entry.tally.existing))
 		}
 		segment := fmt.Sprintf("%d %s", entry.total, noun)
 		if len(outcomes) > 0 {

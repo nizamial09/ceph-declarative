@@ -51,7 +51,12 @@ These are explicitly out of scope unless a design doc is added first.
   transport is **Planned / Future** and would require a new execution-model doc and a security
   boundary doc.)
 - **No continuous/background reconciliation.** `apply` runs once; there is no drift controller.
-- **No destructive pruning** of resources absent from the manifest.
+- **No in-place updates of existing logical resources.** Provisioning is create-if-absent: a
+  declared resource that already exists on the cluster is left untouched. Editing existing
+  resources from the manifest (drift reconciliation) is **Planned / Future**.
+- **No destructive pruning** of resources absent from the manifest. Deleting a resource by
+  removing it from the manifest is **Planned / Future** and, like updates, is deferred to a later
+  version.
 - **No inline plaintext secrets as the preferred model.** The manifest schema currently has a few
   inline credential fields (e.g. a dashboard password under `bootstrap_options`), but the
   direction is host file paths over inline secrets; inline values are scrubbed from durable state
