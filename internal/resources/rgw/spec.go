@@ -33,6 +33,40 @@ var iamNamePattern = regexp.MustCompile(`^[\w+=,.@-]+$`)
 // a single @, a dot in the domain, and no whitespace.
 var emailPattern = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
+// bucketNamePattern enforces the S3 bucket naming rules cephdecl validates in pre-flight:
+// lowercase letters, digits, hyphens and dots only, starting and ending with a lowercase letter
+// or digit. Length and the consecutive-dot / IPv4 rules are checked separately.
+var bucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*[a-z0-9]$`)
+
+// ipv4Pattern matches a dotted-quad so bucket names formatted as an IPv4 address are rejected
+// (S3 forbids them because they collide with virtual-host addressing).
+var ipv4Pattern = regexp.MustCompile(`^(\d{1,3}\.){3}\d{1,3}$`)
+
+// tenantHasInvalidChars is the shared tenant validation predicate: an RGW tenant may not contain
+// whitespace or the $ / : separators Ceph uses to compose tenant-qualified identifiers.
+func tenantHasInvalidChars(tenant string) bool {
+	return strings.ContainsAny(tenant, " \t\n\r$:")
+}
+
+// validateBucketName checks a name against the standard S3 bucket naming rules: 3–63 characters,
+// lowercase letters/digits/hyphens/dots only, start and end alphanumeric, no consecutive dots,
+// and not formatted as an IPv4 address.
+func validateBucketName(name string) error {
+	if len(name) < 3 || len(name) > 63 {
+		return fmt.Errorf("must be 3-63 characters long")
+	}
+	if !bucketNamePattern.MatchString(name) {
+		return fmt.Errorf("must contain only lowercase letters, digits, hyphens and dots, and start and end with a letter or digit")
+	}
+	if strings.Contains(name, "..") {
+		return fmt.Errorf("must not contain consecutive dots")
+	}
+	if ipv4Pattern.MatchString(name) {
+		return fmt.Errorf("must not be formatted as an IPv4 address")
+	}
+	return nil
+}
+
 // rgwUserDocument is the strict decode target for a `kind: RGWUser` document. KnownFields is
 // enabled during decode so an unknown or misspelled field fails fast in pre-flight.
 type rgwUserDocument struct {
@@ -169,7 +203,7 @@ type rgwAccountUserSpec struct {
 }
 
 // base projects the common user fields so RGWAccountUser can reuse rgwUserSpec's helpers
-// (validateBounds, toCreateUser, driftFrom, missingCaps).
+// (validateBounds, toCreateUser).
 func (spec rgwAccountUserSpec) base() rgwUserSpec {
 	return rgwUserSpec{
 		UID:         spec.UID,
@@ -271,7 +305,7 @@ func (spec rgwAccountSpec) validate() error {
 	if spec.Email != "" && !emailPattern.MatchString(spec.Email) {
 		return fmt.Errorf("document %d: RGWAccount %q has invalid spec.email %q", spec.docIndex, spec.ID, spec.Email)
 	}
-	if spec.Tenant != "" && strings.ContainsAny(spec.Tenant, " \t\n\r$:") {
+	if spec.Tenant != "" && tenantHasInvalidChars(spec.Tenant) {
 		return fmt.Errorf("document %d: RGWAccount %q has invalid spec.tenant %q (no whitespace or $ / : separators)", spec.docIndex, spec.ID, spec.Tenant)
 	}
 	for _, limit := range spec.limits() {
@@ -301,4 +335,69 @@ func (spec rgwAccountUserSpec) validate() error {
 		return fmt.Errorf("document %d: RGWAccountUser %q has invalid spec.account_id %q (must match ^RGW[0-9]{17}$)", spec.docIndex, spec.UID, spec.AccountID)
 	}
 	return spec.base().validateBounds("RGWAccountUser")
+}
+
+// rgwBucketDocument is the strict decode target for a `kind: RGWBucket` document.
+type rgwBucketDocument struct {
+	Kind string        `yaml:"kind"`
+	Spec rgwBucketSpec `yaml:"spec"`
+}
+
+// rgwBucketSpec is the declared desired state of a single S3 bucket. Owner is the UID of an
+// RGWUser or RGWAccountUser (declared in this manifest or pre-existing on the cluster). Tenant,
+// PlacementTarget and ServiceID are optional.
+type rgwBucketSpec struct {
+	Name            string `yaml:"name"`
+	Owner           string `yaml:"owner"`
+	Tenant          string `yaml:"tenant"`
+	PlacementTarget string `yaml:"placement_target"`
+	ServiceID       string `yaml:"service_id"`
+
+	docIndex int `yaml:"-"`
+}
+
+// parseRGWBucket strictly decodes one RawResource into an rgwBucketSpec, rejecting unknown YAML
+// fields so typos surface in pre-flight.
+func parseRGWBucket(resource manifest.RawResource) (rgwBucketSpec, error) {
+	decoder := yaml.NewDecoder(bytes.NewReader(resource.RawYAML))
+	decoder.KnownFields(true)
+
+	var document rgwBucketDocument
+	if err := decoder.Decode(&document); err != nil {
+		return rgwBucketSpec{}, fmt.Errorf("document %d: invalid RGWBucket: %w", resource.DocIndex, err)
+	}
+	spec := document.Spec
+	spec.docIndex = resource.DocIndex
+	return spec, nil
+}
+
+// ref returns the admin-ops bucket reference, tenant-qualified as "tenant/name" when a tenant is
+// set (how the Admin Ops API addresses a tenanted bucket) and the plain name otherwise.
+func (spec rgwBucketSpec) ref() string {
+	if spec.Tenant != "" {
+		return spec.Tenant + "/" + spec.Name
+	}
+	return spec.Name
+}
+
+// validate checks a single RGWBucket spec in isolation: S3 name rules, required owner, tenant
+// format, and placement-target formatting. Cross-resource checks (duplicates, owner consistency)
+// live in the provider's Validate.
+func (spec rgwBucketSpec) validate() error {
+	if strings.TrimSpace(spec.Name) == "" {
+		return fmt.Errorf("document %d: RGWBucket requires a non-empty spec.name", spec.docIndex)
+	}
+	if err := validateBucketName(spec.Name); err != nil {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid spec.name: %w", spec.docIndex, spec.Name, err)
+	}
+	if strings.TrimSpace(spec.Owner) == "" {
+		return fmt.Errorf("document %d: RGWBucket %q requires a non-empty spec.owner", spec.docIndex, spec.Name)
+	}
+	if spec.Tenant != "" && tenantHasInvalidChars(spec.Tenant) {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid spec.tenant %q (no whitespace or $ / : separators)", spec.docIndex, spec.Name, spec.Tenant)
+	}
+	if spec.PlacementTarget != "" && strings.ContainsAny(spec.PlacementTarget, " \t\n\r") {
+		return fmt.Errorf("document %d: RGWBucket %q has invalid spec.placement_target %q (no whitespace)", spec.docIndex, spec.Name, spec.PlacementTarget)
+	}
+	return nil
 }

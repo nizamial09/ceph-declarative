@@ -81,7 +81,8 @@ spec:
 
 Beyond native cephadm specs, a manifest may declare logical resources that are provisioned
 only after the cluster is ready (an extra "resources" stage). The currently supported kinds are
-`RGWAccount`, `RGWAccountUser`, and `RGWUser`, provisioned over the RGW Admin Ops API. `cephdecl`
+`RGWAccount`, `RGWAccountUser`, `RGWUser`, and `RGWBucket`, provisioned over the RGW Admin Ops API
+(and, for bucket creation, an S3 `PutBucket` to the discovered data endpoint). `cephdecl`
 provisions a dedicated `cephdecl-admin` system user automatically and discovers a running RGW
 endpoint (honoring TLS).
 
@@ -130,6 +131,22 @@ spec:
   # email / max_buckets / suspended / caps / generate_key / service_id as for RGWUser
 ```
 
+Declare S3 buckets with `RGWBucket`. Buckets are created after their owning user (in the same
+manifest or pre-existing on the cluster), so declaration order does not matter. A bucket owned by a
+user that has S3 keys is created directly with those keys; a bucket for a keyless owner is created
+with the `cephdecl-admin` credentials and then linked to the owner:
+
+```yaml
+---
+kind: RGWBucket
+spec:
+  name: "app-data"           # required; valid S3 bucket name (3-63 chars, lowercase, no IPv4)
+  owner: "app-user"          # required; UID of an RGWUser or RGWAccountUser
+  tenant: ""                 # optional; must match the owner's tenant
+  placement_target: ""       # optional; RGW placement rule name
+  service_id: "foo"          # optional: target rgw.<service_id>
+```
+
 RGW access/secret keys are held in memory only — never logged, returned in errors, or written
 to run state.
 
@@ -141,9 +158,6 @@ cephdecl apply -f manifest.yaml
 
 # Run inline instead of detaching.
 cephdecl apply -f manifest.yaml --foreground
-
-# A directory applies every .yaml/.yml document it contains.
-cephdecl apply -f ./manifests/
 
 # Tunables (defaults shown).
 cephdecl apply -f manifest.yaml \

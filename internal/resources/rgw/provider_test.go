@@ -271,7 +271,7 @@ func TestProviderMetadata(t *testing.T) {
 		t.Fatalf("unexpected order: %d", provider.Order())
 	}
 	kinds := provider.Kinds()
-	if len(kinds) != 3 || kinds[0] != Kind || kinds[1] != AccountKind || kinds[2] != AccountDefinitionKind {
+	if len(kinds) != 4 || kinds[0] != Kind || kinds[1] != AccountKind || kinds[2] != AccountDefinitionKind || kinds[3] != BucketKind {
 		t.Fatalf("unexpected kinds: %v", kinds)
 	}
 }

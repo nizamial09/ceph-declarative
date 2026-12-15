@@ -22,6 +22,9 @@ const AccountKind = "RGWAccountUser"
 // AccountDefinitionKind is the RGW account resource kind (the account itself).
 const AccountDefinitionKind = "RGWAccount"
 
+// BucketKind is the S3 bucket resource kind.
+const BucketKind = "RGWBucket"
+
 // providerOrder places RGW provisioning deterministically among providers. It is spaced so
 // future protocol providers (CephFS, RBD, ...) can be ordered before or after without renumber.
 const providerOrder = 100
@@ -34,11 +37,21 @@ type adminClientFactory func(endpoint string, creds adminCredentials, httpClient
 type Provider struct {
 	// newAdminClient builds the Admin Ops API client; defaults to the real go-ceph client.
 	newAdminClient adminClientFactory
+	// newS3Creator builds the S3 bucket creator; defaults to the real AWS SDK v2 client.
+	newS3Creator s3CreatorFactory
+	// resolveZonegroup discovers the zonegroup api name for placement constraints; defaults to a
+	// best-effort radosgw-admin query.
+	resolveZonegroup zonegroupResolver
 }
 
-// New returns an RGW provider wired with the real Admin Ops API client factory.
+// New returns an RGW provider wired with the real Admin Ops API client, S3 bucket creator, and
+// zonegroup resolver.
 func New() *Provider {
-	return &Provider{newAdminClient: defaultAdminClientFactory}
+	return &Provider{
+		newAdminClient:   defaultAdminClientFactory,
+		newS3Creator:     defaultS3CreatorFactory,
+		resolveZonegroup: defaultZonegroupAPIName,
+	}
 }
 
 // Name implements resources.Provider.
@@ -48,13 +61,16 @@ func (p *Provider) Name() string { return "rgw" }
 func (p *Provider) Order() int { return providerOrder }
 
 // Kinds implements resources.Provider.
-func (p *Provider) Kinds() []string { return []string{Kind, AccountKind, AccountDefinitionKind} }
+func (p *Provider) Kinds() []string {
+	return []string{Kind, AccountKind, AccountDefinitionKind, BucketKind}
+}
 
 // claimedSpecs is the typed, parsed form of a provider's claimed documents.
 type claimedSpecs struct {
 	users        []rgwUserSpec
 	accountUsers []rgwAccountUserSpec
 	accounts     []rgwAccountSpec
+	buckets      []rgwBucketSpec
 }
 
 // parseClaimed splits claimed documents into the three typed kinds by Kind.
@@ -80,6 +96,12 @@ func parseClaimed(claimed []manifest.RawResource) (claimedSpecs, error) {
 				return claimedSpecs{}, err
 			}
 			parsed.accounts = append(parsed.accounts, spec)
+		case BucketKind:
+			spec, err := parseRGWBucket(resource)
+			if err != nil {
+				return claimedSpecs{}, err
+			}
+			parsed.buckets = append(parsed.buckets, spec)
 		default:
 			return claimedSpecs{}, fmt.Errorf("document %d: rgw provider does not handle kind %q", resource.DocIndex, resource.Kind)
 		}
@@ -104,7 +126,13 @@ func (p *Provider) Validate(claimed []manifest.RawResource, _ *manifest.ParsedMa
 	if err := validateUserUniqueness(parsed.users, parsed.accountUsers); err != nil {
 		return err
 	}
-	return validateCrossResource(parsed)
+	if err := validateBucketUniqueness(parsed.buckets); err != nil {
+		return err
+	}
+	if err := validateCrossResource(parsed); err != nil {
+		return err
+	}
+	return validateBucketOwners(parsed)
 }
 
 // validateStandalone runs each spec's isolated validation.
@@ -120,6 +148,11 @@ func validateStandalone(parsed claimedSpecs) error {
 		}
 	}
 	for _, spec := range parsed.accountUsers {
+		if err := spec.validate(); err != nil {
+			return err
+		}
+	}
+	for _, spec := range parsed.buckets {
 		if err := spec.validate(); err != nil {
 			return err
 		}
@@ -205,6 +238,96 @@ func validateCrossResource(parsed claimedSpecs) error {
 	return nil
 }
 
+// bucketIdentity is the uniqueness key for an RGW bucket: its target service, tenant, and name.
+type bucketIdentity struct {
+	serviceID string
+	tenant    string
+	name      string
+}
+
+// validateBucketUniqueness rejects duplicate (service_id, tenant, name) across RGWBucket documents.
+func validateBucketUniqueness(buckets []rgwBucketSpec) error {
+	seen := make(map[bucketIdentity]int, len(buckets))
+	for _, spec := range buckets {
+		identity := bucketIdentity{serviceID: spec.ServiceID, tenant: spec.Tenant, name: spec.Name}
+		if firstDoc, exists := seen[identity]; exists {
+			return fmt.Errorf("document %d: duplicate RGWBucket spec.name %q (first declared in document %d); bucket names must be unique per tenant and service", spec.docIndex, spec.Name, firstDoc)
+		}
+		seen[identity] = spec.docIndex
+	}
+	return nil
+}
+
+// declaredOwner is the subset of a declared user (RGWUser or RGWAccountUser) that bucket
+// cross-resource validation consults.
+type declaredOwner struct {
+	tenant     string
+	serviceID  string
+	maxBuckets *int
+	docIndex   int
+}
+
+// validateBucketOwners enforces consistency between buckets and any owner declared in the same
+// manifest: when spec.owner matches a declared RGWUser/RGWAccountUser, the bucket's tenant and
+// service_id must match the owner's, and the number of buckets owned must not exceed the owner's
+// max_buckets. Buckets whose owner is not declared are allowed (the user may pre-exist; it is
+// verified live in Apply).
+func validateBucketOwners(parsed claimedSpecs) error {
+	ownersByUID := make(map[string][]declaredOwner)
+	for _, user := range parsed.users {
+		ownersByUID[user.UID] = append(ownersByUID[user.UID], declaredOwner{serviceID: user.ServiceID, maxBuckets: user.MaxBuckets, docIndex: user.docIndex})
+	}
+	for _, user := range parsed.accountUsers {
+		ownersByUID[user.UID] = append(ownersByUID[user.UID], declaredOwner{tenant: user.Tenant, serviceID: user.ServiceID, maxBuckets: user.MaxBuckets, docIndex: user.docIndex})
+	}
+
+	type ownerKey struct {
+		uid    string
+		tenant string
+	}
+	bucketsPerOwner := make(map[ownerKey]int)
+	limitsPerOwner := make(map[ownerKey]declaredOwner)
+
+	for _, bucket := range parsed.buckets {
+		candidates, declared := ownersByUID[bucket.Owner]
+		if !declared {
+			continue // owner may pre-exist on the cluster; verified live in Apply.
+		}
+		owner, matched := matchOwnerTenant(candidates, bucket.Tenant)
+		if !matched {
+			return fmt.Errorf("document %d: RGWBucket %q has tenant %q but its owner %q is declared with tenant %q (document %d); they must match", bucket.docIndex, bucket.Name, bucket.Tenant, bucket.Owner, candidates[0].tenant, candidates[0].docIndex)
+		}
+		if bucket.ServiceID != owner.serviceID {
+			return fmt.Errorf("document %d: RGWBucket %q targets service_id %q but its owner %q (document %d) targets %q; they must match", bucket.docIndex, bucket.Name, bucket.ServiceID, bucket.Owner, owner.docIndex, owner.serviceID)
+		}
+		key := ownerKey{uid: bucket.Owner, tenant: bucket.Tenant}
+		bucketsPerOwner[key]++
+		limitsPerOwner[key] = owner
+	}
+
+	for key, count := range bucketsPerOwner {
+		owner := limitsPerOwner[key]
+		if owner.maxBuckets == nil || *owner.maxBuckets < 0 {
+			continue
+		}
+		if count > *owner.maxBuckets {
+			return fmt.Errorf("document %d: RGWBucket owner %q declares max_buckets %d but the manifest declares %d bucket(s) for it", owner.docIndex, key.uid, *owner.maxBuckets, count)
+		}
+	}
+	return nil
+}
+
+// matchOwnerTenant returns the candidate owner whose tenant equals the bucket's tenant. When no
+// candidate matches (the owner is declared only in other tenants), matched is false.
+func matchOwnerTenant(candidates []declaredOwner, tenant string) (declaredOwner, bool) {
+	for _, candidate := range candidates {
+		if candidate.tenant == tenant {
+			return candidate, true
+		}
+	}
+	return declaredOwner{}, false
+}
+
 // userIdentity is the uniqueness key for an RGW user: the tenant (empty for standalone users)
 // and the uid.
 type userIdentity struct {
@@ -220,9 +343,10 @@ func (id userIdentity) String() string {
 }
 
 // Apply bootstraps the cephdecl-admin credential (with accounts cap), then reconciles declared
-// resources per endpoint in strict dependency order: accounts, then account users, then
-// standalone users. A single Admin Ops client and account-verification cache is reused per
-// endpoint. It emits a concise combined summary and never logs or persists key material.
+// resources per endpoint in strict dependency order: accounts, then account users, then standalone
+// users, then buckets (whose owners must already exist). A single Admin Ops client and
+// account-verification cache is reused per endpoint. It emits a concise combined summary and never
+// logs or persists key material.
 func (p *Provider) Apply(ctx context.Context, env resources.Env, claimed []manifest.RawResource) error {
 	commander, ok := env.ClusterClient.(clusterCommander)
 	if !ok {
@@ -239,7 +363,15 @@ func (p *Provider) Apply(ctx context.Context, env resources.Env, claimed []manif
 		return err
 	}
 
-	var accountTally, accountUserTally, userTally reconcileTally
+	// Resolve the zonegroup api name once, only when a bucket requests a specific placement target
+	// (the name composes the S3 LocationConstraint). Discovery is best-effort; "" falls back to the
+	// bare placement target.
+	zonegroupAPIName := ""
+	if anyBucketHasPlacement(parsed.buckets) {
+		zonegroupAPIName = p.resolveZonegroup(ctx, env.Runner)
+	}
+
+	var accountTally, accountUserTally, userTally, bucketTally reconcileTally
 	for _, group := range groupByService(parsed) {
 		endpoint, err := discoverRGWEndpoint(commander, group.serviceID)
 		if err != nil {
@@ -272,7 +404,7 @@ func (p *Provider) Apply(ctx context.Context, env resources.Env, claimed []manif
 			reportOutcome(env.Reporter, outcome, "RGW account user", spec.UID)
 		}
 
-		// 3. Standalone users last.
+		// 3. Standalone users next.
 		for _, spec := range group.users {
 			outcome, err := reconcileUser(ctx, client, spec)
 			if err != nil {
@@ -281,14 +413,44 @@ func (p *Provider) Apply(ctx context.Context, env resources.Env, claimed []manif
 			userTally.record(outcome)
 			reportOutcome(env.Reporter, outcome, "RGW user", spec.UID)
 		}
+
+		// 4. Buckets last (their owners now exist / are verified).
+		bctx := bucketContext{
+			admin:            client,
+			newS3Creator:     p.newS3Creator,
+			endpoint:         endpoint.url,
+			httpClient:       endpoint.httpClient,
+			adminCreds:       creds,
+			zonegroupAPIName: zonegroupAPIName,
+		}
+		for _, spec := range group.buckets {
+			outcome, err := reconcileBucket(ctx, bctx, spec)
+			if err != nil {
+				return err
+			}
+			bucketTally.record(outcome)
+			reportOutcome(env.Reporter, outcome, "RGW bucket", spec.ref())
+		}
 	}
 
 	env.Reporter.Event(reconcileSummary(
 		summaryType{"RGW account", len(parsed.accounts), accountTally},
 		summaryType{"RGW account user", len(parsed.accountUsers), accountUserTally},
 		summaryType{"RGW user", len(parsed.users), userTally},
+		summaryType{"RGW bucket", len(parsed.buckets), bucketTally},
 	))
 	return nil
+}
+
+// anyBucketHasPlacement reports whether at least one bucket requests a non-empty placement target,
+// so zonegroup discovery only runs when a placement constraint will actually be sent.
+func anyBucketHasPlacement(buckets []rgwBucketSpec) bool {
+	for _, bucket := range buckets {
+		if bucket.PlacementTarget != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // reportOutcome emits a reporter event when a resource is created (an already-existing resource
@@ -308,6 +470,7 @@ type serviceGroup struct {
 	accounts     []rgwAccountSpec
 	accountUsers []rgwAccountUserSpec
 	users        []rgwUserSpec
+	buckets      []rgwBucketSpec
 }
 
 // groupByService buckets all three kinds by target service_id, preserving first-seen order
@@ -335,6 +498,10 @@ func groupByService(parsed claimedSpecs) []serviceGroup {
 	for _, spec := range parsed.users {
 		group := ensure(spec.ServiceID)
 		group.users = append(group.users, spec)
+	}
+	for _, spec := range parsed.buckets {
+		group := ensure(spec.ServiceID)
+		group.buckets = append(group.buckets, spec)
 	}
 	sort.SliceStable(groups, func(i, j int) bool {
 		return groups[i].serviceID < groups[j].serviceID

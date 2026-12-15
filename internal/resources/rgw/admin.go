@@ -34,12 +34,16 @@ type clusterCommander interface {
 //
 // v1 provisioning is create-if-absent only (see design/04-resource-provider-architecture.md), so
 // this interface intentionally exposes no Modify*/AddUserCap methods: existing resources are left
-// untouched. In-place updates are Planned / Future.
+// untouched. In-place updates are Planned / Future. Bucket creation itself is not an Admin Ops
+// call (it is an S3 PutBucket, see rgwS3BucketCreator); the admin API is used only to check a
+// bucket's existence (GetBucketInfo) and, for keyless owners, to re-link ownership (LinkBucket).
 type rgwAdminClient interface {
 	GetUser(ctx context.Context, user admin.User) (admin.User, error)
 	CreateUser(ctx context.Context, user admin.User) (admin.User, error)
 	GetAccount(ctx context.Context, accountID string) (admin.Account, error)
 	CreateAccount(ctx context.Context, account admin.Account) (admin.Account, error)
+	GetBucketInfo(ctx context.Context, bucket admin.Bucket) (admin.Bucket, error)
+	LinkBucket(ctx context.Context, input admin.BucketLinkInput) error
 }
 
 // adminCaps is the capability set granted to cephdecl-admin on creation. It includes

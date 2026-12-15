@@ -25,7 +25,7 @@ spec:
 service_type: host
 hostname: "ceph2"
 addr: "192.168.122.11"
-labels: ["_admin", "osd", "rgw"]
+labels: ["osd", "rgw"]
 ---
 service_type: osd
 service_id: "default_drive_group"
@@ -74,3 +74,19 @@ spec:
   account_id: "RGW00000000000000001"
   account_root: false
   max_buckets: 0
+---
+kind: RGWBucket
+spec:
+  name: "app-uploads"
+  owner: "user1"
+  service_id: "foo"
+---
+kind: RGWBucket
+spec:
+  name: "acc-bkt"
+  owner: "analytics-reader"
+---
+kind: RGWBucket
+spec:
+  name: "acc-root-bkt"
+  owner: "analytics-root"

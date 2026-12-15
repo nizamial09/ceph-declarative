@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -110,12 +111,16 @@ func (f *fakeRunner) RunCephTool(ctx context.Context, tool string, args ...strin
 type fakeAdminClient struct {
 	getUser          func(uid string) (admin.User, error)
 	getAccount       func(accountID string) (admin.Account, error)
+	getBucket        func(bucket admin.Bucket) (admin.Bucket, error)
 	createErr        error
 	createAccountErr error
+	linkErr          error
 	created          []admin.User
 	getCalls         int
 	accountGets      []string
 	createdAccounts  []admin.Account
+	bucketGets       []string
+	linkedBuckets    []admin.BucketLinkInput
 }
 
 func (f *fakeAdminClient) GetUser(_ context.Context, user admin.User) (admin.User, error) {
@@ -148,6 +153,72 @@ func (f *fakeAdminClient) CreateUser(_ context.Context, user admin.User) (admin.
 	}
 	f.created = append(f.created, user)
 	return user, nil
+}
+
+func (f *fakeAdminClient) GetBucketInfo(_ context.Context, bucket admin.Bucket) (admin.Bucket, error) {
+	f.bucketGets = append(f.bucketGets, bucket.Bucket)
+	if f.getBucket != nil {
+		return f.getBucket(bucket)
+	}
+	return admin.Bucket{}, admin.ErrNoSuchBucket
+}
+
+func (f *fakeAdminClient) LinkBucket(_ context.Context, input admin.BucketLinkInput) error {
+	if f.linkErr != nil {
+		return f.linkErr
+	}
+	f.linkedBuckets = append(f.linkedBuckets, input)
+	return nil
+}
+
+// createdBucket records one S3 CreateBucket call made through the fake creator, including the
+// credentials it was built with so tests can assert owner-key vs admin-key paths.
+type createdBucket struct {
+	name               string
+	locationConstraint string
+	accessKey          string
+	secretKey          string
+}
+
+// fakeS3Creator is an in-memory rgwS3BucketCreator factory+creator recording every bucket created,
+// so bucket reconciliation is unit-tested with zero network access.
+type fakeS3Creator struct {
+	mu        sync.Mutex
+	created   []createdBucket
+	createErr error
+}
+
+// factory returns an s3CreatorFactory bound to this recorder.
+func (f *fakeS3Creator) factory() s3CreatorFactory {
+	return func(_ string, accessKey, secretKey string, _ *http.Client) rgwS3BucketCreator {
+		return &boundFakeS3Creator{parent: f, accessKey: accessKey, secretKey: secretKey}
+	}
+}
+
+func (f *fakeS3Creator) record(bucket createdBucket) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createErr != nil {
+		return f.createErr
+	}
+	f.created = append(f.created, bucket)
+	return nil
+}
+
+// boundFakeS3Creator is one key pair's view of the shared recorder.
+type boundFakeS3Creator struct {
+	parent    *fakeS3Creator
+	accessKey string
+	secretKey string
+}
+
+func (b *boundFakeS3Creator) CreateBucket(_ context.Context, name, locationConstraint string) error {
+	return b.parent.record(createdBucket{
+		name:               name,
+		locationConstraint: locationConstraint,
+		accessKey:          b.accessKey,
+		secretKey:          b.secretKey,
+	})
 }
 
 // recordingReporter captures every message and attribute value emitted, so tests can assert

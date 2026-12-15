@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -221,6 +222,105 @@ func isAccountNotFound(err error) bool {
 		}
 	}
 	return false
+}
+
+// bucketContext carries the per-endpoint collaborators bucket reconciliation needs: the Admin Ops
+// client (existence + link), the S3 creator factory, the resolved endpoint and HTTP client, the
+// in-memory cephdecl-admin credentials (used to create buckets for keyless owners), and the
+// discovered zonegroup api name for placement constraints.
+type bucketContext struct {
+	admin            rgwAdminClient
+	newS3Creator     s3CreatorFactory
+	endpoint         string
+	httpClient       *http.Client
+	adminCreds       adminCredentials
+	zonegroupAPIName string
+}
+
+// reconcileBucket creates one S3 bucket if it does not already exist (create-if-absent). An existing
+// bucket is left completely untouched: no ACL, placement, or ownership changes. When creating, the
+// owner must exist; a bucket owned by a user with S3 keys is created directly with those keys, while
+// a keyless owner's bucket is created with the cephdecl-admin credentials and then linked to the
+// owner. Key material is held only in memory and never logged.
+func reconcileBucket(ctx context.Context, bctx bucketContext, spec rgwBucketSpec) (reconcileOutcome, error) {
+	_, err := bctx.admin.GetBucketInfo(ctx, admin.Bucket{Bucket: spec.ref()})
+	if err == nil {
+		return outcomeExists, nil
+	}
+	if !isBucketNotFound(err) {
+		return outcomeExists, fmt.Errorf("failed to query RGW bucket %q: %w", spec.ref(), scrubError(err))
+	}
+
+	owner, err := getUserWithRetry(ctx, bctx.admin, admin.User{ID: spec.Owner, Tenant: spec.Tenant})
+	if err != nil {
+		if errors.Is(err, admin.ErrNoSuchUser) {
+			return outcomeExists, fmt.Errorf("RGW bucket %q owner %q does not exist in tenant %q (declare the user or create it before the bucket)", spec.ref(), spec.Owner, spec.Tenant)
+		}
+		return outcomeExists, fmt.Errorf("failed to verify owner %q for RGW bucket %q: %w", spec.Owner, spec.ref(), scrubError(err))
+	}
+
+	locationConstraint := bucketLocationConstraint(bctx.zonegroupAPIName, spec.PlacementTarget)
+
+	if len(owner.Keys) > 0 {
+		creator := bctx.newS3Creator(bctx.endpoint, owner.Keys[0].AccessKey, owner.Keys[0].SecretKey, bctx.httpClient)
+		if createErr := creator.CreateBucket(ctx, spec.Name, locationConstraint); createErr != nil {
+			return outcomeExists, fmt.Errorf("failed to create RGW bucket %q: %w", spec.ref(), scrubError(createErr))
+		}
+		return outcomeCreated, nil
+	}
+
+	// Keyless owner: create the bucket as cephdecl-admin, then re-link ownership. The bucket is
+	// created in the admin's (empty) tenant, so it is read back and linked by its plain name.
+	creator := bctx.newS3Creator(bctx.endpoint, bctx.adminCreds.accessKey, bctx.adminCreds.secretKey, bctx.httpClient)
+	if createErr := creator.CreateBucket(ctx, spec.Name, locationConstraint); createErr != nil {
+		return outcomeExists, fmt.Errorf("failed to create RGW bucket %q: %w", spec.ref(), scrubError(createErr))
+	}
+	info, infoErr := bctx.admin.GetBucketInfo(ctx, admin.Bucket{Bucket: spec.Name})
+	if infoErr != nil {
+		return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to read it back for ownership linking: %w", spec.ref(), scrubError(infoErr))
+	}
+	link := admin.BucketLinkInput{
+		Bucket:   spec.Name,
+		BucketID: info.ID,
+		UID:      tenantQualifiedUID(spec.Owner, spec.Tenant),
+	}
+	if linkErr := bctx.admin.LinkBucket(ctx, link); linkErr != nil {
+		return outcomeExists, fmt.Errorf("created RGW bucket %q but failed to link it to owner %q: %w", spec.ref(), spec.Owner, scrubError(linkErr))
+	}
+	return outcomeCreated, nil
+}
+
+// isBucketNotFound reports whether err indicates the queried bucket does not exist, so the caller
+// should create it. go-ceph exposes admin.ErrNoSuchBucket; some RGW versions return NoSuchKey for a
+// missing bucket, so that sentinel and text fallbacks are matched too.
+func isBucketNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, admin.ErrNoSuchBucket) || errors.Is(err, admin.ErrNoSuchKey) {
+		return true
+	}
+	text := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"nosuchbucket",
+		"no such bucket",
+		"nosuchkey",
+		"bucket not found",
+	} {
+		if strings.Contains(text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// tenantQualifiedUID renders a user id for admin-ops calls that cross tenants: "tenant$uid" when a
+// tenant is set, the bare uid otherwise.
+func tenantQualifiedUID(uid, tenant string) string {
+	if tenant != "" {
+		return tenant + "$" + uid
+	}
+	return uid
 }
 
 func intPointer(value int) *int { return &value }
