@@ -129,7 +129,7 @@ func runPipeline(ctx context.Context, recorder *runstate.Recorder, cfg applyConf
 	// protocol-agnostic, so core packages never branch per service.
 	if manifestHasResources(parsedManifest) {
 		resourcesStageHandle := recorder.Stage(resourcesStage, "provisioning declared resources")
-		registry := resources.DefaultRegistry()
+		registry := resourceRegistry()
 		if err := registry.Validate(parsedManifest.Resources, parsedManifest); err != nil {
 			resourcesStageHandle.Fail(err)
 			return err

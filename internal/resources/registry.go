@@ -23,10 +23,12 @@ func NewRegistry(providers ...Provider) *Registry {
 	return registry
 }
 
-// DefaultRegistry returns the application's registry with all built-in providers wired in.
-// It is intentionally empty for now: no resource provider is implemented yet, so any
-// resource kind in a manifest is rejected during pre-flight until a provider claims it.
-// Future providers (e.g. internal/resources/rgw) are appended here and nowhere else.
+// DefaultRegistry returns an empty registry (no providers). Concrete providers live in
+// protocol sub-packages (e.g. internal/resources/rgw) that import this boundary, so wiring
+// them here would create an import cycle (resources -> rgw -> resources). The application
+// therefore assembles its real registry at the command composition root
+// (cmd/cephdecl.resourceRegistry); this constructor exists for tests and callers that want a
+// registry which rejects every resource kind.
 func DefaultRegistry() *Registry {
 	return NewRegistry()
 }

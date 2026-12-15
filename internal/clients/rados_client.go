@@ -272,6 +272,51 @@ func (client *RADOSClusterClient) ClusterStatusJSON() ([]byte, error) {
 	return outputBuffer, nil
 }
 
+// MonCommandJSON marshals the given command map to JSON and sends it to the monitor,
+// returning the raw response buffer. It is a generic passthrough for mon-dispatched
+// commands (e.g. "mgr module enable") that have no dedicated typed method. It is used by
+// post-readiness resource providers (internal/resources/*) and is intentionally NOT part
+// of the ClusterClient interface: providers obtain it via a narrow local interface plus a
+// type assertion, so the core interface stays small and protocol-agnostic.
+func (client *RADOSClusterClient) MonCommandJSON(command map[string]any) ([]byte, error) {
+	client.mutex.RLock()
+	defer client.mutex.RUnlock()
+	if client.connection == nil {
+		return nil, ErrConnectionClosed
+	}
+	commandJSON, err := json.Marshal(command)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal mon command: %w", err)
+	}
+	outputBuffer, statusInfo, err := client.connection.MonCommand(commandJSON)
+	if err != nil {
+		return nil, fmt.Errorf("mon command failed (%s): %w", statusInfo, err)
+	}
+	return outputBuffer, nil
+}
+
+// MgrCommandJSON marshals the given command map to JSON and sends it to the active mgr,
+// returning the raw response buffer. It is a generic passthrough for mgr-dispatched
+// commands (e.g. "rgw admin", "orch cert-store get cert") that have no dedicated typed
+// method. Like MonCommandJSON it is deliberately outside the ClusterClient interface and
+// reached via a narrow provider-local interface and type assertion.
+func (client *RADOSClusterClient) MgrCommandJSON(command map[string]any) ([]byte, error) {
+	client.mutex.RLock()
+	defer client.mutex.RUnlock()
+	if client.connection == nil {
+		return nil, ErrConnectionClosed
+	}
+	commandJSON, err := json.Marshal(command)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal mgr command: %w", err)
+	}
+	outputBuffer, statusInfo, err := client.connection.MgrCommand([][]byte{commandJSON})
+	if err != nil {
+		return nil, fmt.Errorf("mgr command failed (%s): %w", statusInfo, err)
+	}
+	return outputBuffer, nil
+}
+
 // SetConfigKey writes a value into the MON config-key store (used for deployment checkpoints).
 func (client *RADOSClusterClient) SetConfigKey(key string, payload []byte) error {
 	client.mutex.RLock()

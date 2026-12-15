@@ -5,7 +5,7 @@ spec:
   image: "quay.io/ceph/ceph:v21.2.0"
   bootstrap_host:
     hostname: "ceph"
-    mon_ip: "192.168.122.59"
+    mon_ip: "192.168.122.54"
   network:
     public_network: "192.168.122.0/24"
   bootstrap_options:
@@ -39,3 +39,14 @@ service_type: rgw
 service_id: "foo"
 placement:
   count: 1
+---
+kind: RGWUser
+spec:
+  uid: "user1"
+  display_name: "Cephdecl user"
+  email: "cephdecl@example.com"
+  max_buckets: 100
+  suspended: false
+  caps: "buckets=read;usage=read"
+  generate_key: true
+  service_id: "foo"  # Optional. Target rgw.<service_id>; omit on single-RGW clusters.

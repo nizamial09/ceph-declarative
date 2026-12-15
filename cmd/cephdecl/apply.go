@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
-	"github.com/nizamial09/ceph-declarative/internal/resources"
 	"github.com/nizamial09/ceph-declarative/internal/runstate"
 	"github.com/nizamial09/ceph-declarative/internal/ui"
 )
@@ -108,7 +107,7 @@ func runApply(args []string) error {
 
 	// Reject resource kinds no provider recognizes, and let each provider validate its own
 	// resources, before detaching a worker.
-	if err := resources.DefaultRegistry().Validate(parsedManifest.Resources, parsedManifest); err != nil {
+	if err := resourceRegistry().Validate(parsedManifest.Resources, parsedManifest); err != nil {
 		return err
 	}
 

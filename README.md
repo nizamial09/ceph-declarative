@@ -75,6 +75,31 @@ spec:
     all: true
 ```
 
+### Logical resources (post-readiness)
+
+Beyond native cephadm specs, a manifest may declare logical resources that are provisioned
+only after the cluster is ready (an extra "resources" stage). The first supported kind is
+`RGWUser`, reconciled over the RGW Admin Ops API. `cephdecl` provisions a dedicated
+`cephdecl-admin` system user automatically, discovers a running RGW endpoint (honoring TLS),
+and reconciles each user idempotently (create-or-update; existing keys are never rotated):
+
+```yaml
+---
+kind: RGWUser
+spec:
+  uid: "app-user"            # required, unique within the manifest
+  display_name: "App User"   # required
+  email: "app@example.com"   # optional
+  max_buckets: 1000          # optional (omit = RGW default, -1 = unlimited)
+  suspended: false           # optional
+  caps: "buckets=read"       # optional ("type=perm;type=perm")
+  generate_key: true         # optional (default true on create)
+  service_id: "foo"          # optional: target rgw.<service_id>
+```
+
+RGW access/secret keys are held in memory only — never logged, returned in errors, or written
+to run state.
+
 Apply it (background by default), then watch the run:
 
 ```sh
