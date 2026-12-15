@@ -11,6 +11,46 @@
   daemon, and destructive pruning of resources omitted from the manifest. `apply` runs once; it is
   additive only.
 
+## Design Docs — Mandatory Reading & Adherence
+`design/` holds the architectural philosophies behind `cephdecl`. They are binding, not optional
+background. Before proposing or writing code in an area, read the mapped doc(s) and follow them.
+Keep this file as the ruleset/index; do not copy design docs into it.
+
+| Change type / subsystem | Read first |
+| --- | --- |
+| Anything; scope questions | `design/01-philosophy-and-scope.md` |
+| `apply`/`status`/worker, pipeline stages, locking, run state | `design/02-execution-model.md` |
+| Manifest schema, parsing, validation | `design/03-manifest-and-validation.md` |
+| Any `internal/resources/<provider>/` change | `design/04-resource-provider-architecture.md` + `design/providers/<provider>.md` |
+| Credentials, TLS, secrets, root effects | `design/05-security-and-secrets.md` |
+| CLI output, help, exit codes, `--json` | `design/06-cli-ux-and-observability.md` |
+
+Non-negotiable invariants (each is detailed in a design doc — violating one requires flagging it
+to the user first, not a silent workaround):
+- Protocol-agnostic core: no provider imports or `if serviceType/kind == "..."` branches in
+  `internal/manifest`, `internal/orchestrator`, `internal/preconditions`, `internal/runstate`.
+- Strict manifest decoding (`KnownFields(true)`) with 1-based `DocIndex` in errors.
+- Fail-fast foreground pre-flight validation before any worker detaches.
+- Idempotent check-then-reconcile; never rotate keys or silently mutate immutable fields.
+- Zero secret leakage into `state.json`, `events.jsonl`, logs, errors, or worker argv.
+- Offline, cluster-free unit tests; run `-race` on concurrency-sensitive packages.
+- Docs use prose/tables/snippets only — no Mermaid, no ASCII box-art.
+
+If a requested change conflicts with an established design philosophy, say so and propose the
+design-doc update before implementing it.
+
+### When to create/update a `design/` doc
+DO (core architecture only):
+- New provider under `internal/resources/<provider>/` → add `design/providers/<provider>.md` from
+  the `design/providers/rgw.md` template and register it in `design/README.md`.
+- New pipeline stage, execution/transport model (e.g. remote SSH, API server mode), manifest
+  composition / FSID-targeting model, or security/credential boundary.
+- Changing an established invariant recorded in a `design/*.md` file (update the doc in the same
+  change).
+
+DO NOT create or churn `design/` docs for: bug fixes, minor CLI flag additions, test-only changes,
+behavior-preserving refactors, or dependency bumps.
+
 ## Environment & Commands
 CGO is mandatory for every `go` command — `go-ceph/rados` links `librados`.
 - Prerequisites (Fedora/RHEL): `golang`, `gcc`, `librados-devel`.
