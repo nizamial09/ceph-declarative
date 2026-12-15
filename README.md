@@ -90,20 +90,20 @@ spec:
 
 ### Logical resources (post-readiness)
 
-Beyond native cephadm specs, a manifest may declare logical resources that are provisioned
-only after the cluster is ready (an extra "resources" stage). The currently supported kinds are
-`RGWAccount`, `RGWAccountUser`, `RGWUser`, and `RGWBucket`, provisioned over the RGW Admin Ops API
-(and, for bucket creation, an S3 `PutBucket` to the discovered data endpoint). `cephdecl`
-provisions a dedicated `cephdecl-admin` system user automatically and discovers a running RGW
-endpoint (honoring TLS).
+Beyond native cephadm specs, a manifest may declare logical resources, provisioned in an extra
+`resources` stage once the cluster is ready. Supported kinds: `RGWUser`, `RGWAccount`,
+`RGWAccountUser`, and `RGWBucket`.
 
-Provisioning is **create-if-absent and idempotent**: a declared resource that does not exist is
-created; one that already exists is left untouched, so re-running `apply` is safe. Editing an
-existing resource by changing the manifest, and deleting a resource by removing it, are planned for
-future versions. Here is a standalone `RGWUser`:
+- **Create-if-absent.** A declared resource is created if missing and left untouched if it already
+  exists, so re-running `apply` is safe. In-place edits and deletions are planned for a future release.
+- **Zero setup.** `cephdecl` provisions a dedicated `cephdecl-admin` user and discovers a running RGW
+  endpoint (honoring TLS) on its own, over the RGW Admin Ops API (plus S3 `PutBucket` for buckets).
+- **No secret leakage.** RGW access/secret keys stay in memory — never logged, returned in errors, or
+  written to run state.
+
+#### `RGWUser` — standalone user
 
 ```yaml
----
 kind: RGWUser
 spec:
   uid: "app-user"            # required, unique within the manifest
@@ -116,14 +116,12 @@ spec:
   service_id: "foo"          # optional: target rgw.<service_id>
 ```
 
-For RGW IAM accounts, declare the account with `RGWAccount` and its members with
-`RGWAccountUser` in the same manifest. `cephdecl` creates accounts before their users, and before
-creating a new account user it verifies the target account exists and its tenant matches. An
-`RGWAccountUser` may also reference an `account_id` for an account that already exists on the
-cluster:
+#### `RGWAccount` + `RGWAccountUser` — IAM accounts
+
+Accounts are created before their users; each account user is bound to an account that is either
+declared in the same manifest or already present on the cluster (verified at apply time).
 
 ```yaml
----
 kind: RGWAccount
 spec:
   id: "RGW00000000000000001"           # "RGW" + 17 digits
@@ -142,13 +140,12 @@ spec:
   # email / max_buckets / suspended / caps / generate_key / service_id as for RGWUser
 ```
 
-Declare S3 buckets with `RGWBucket`. Buckets are created after their owning user (in the same
-manifest or pre-existing on the cluster), so declaration order does not matter. A bucket owned by a
-user that has S3 keys is created directly with those keys; a bucket for a keyless owner is created
-with the `cephdecl-admin` credentials and then linked to the owner:
+#### `RGWBucket` — S3 buckets
+
+Buckets are created after their owner (declared here or pre-existing), so ordering is irrelevant. The
+optional `versioning`, `object_lock`, and `quota` blocks apply **only at creation**.
 
 ```yaml
----
 kind: RGWBucket
 spec:
   name: "app-data"           # required; valid S3 bucket name (3-63 chars, lowercase, no IPv4)
@@ -156,7 +153,6 @@ spec:
   tenant: ""                 # optional; must match the owner's tenant
   placement_target: ""       # optional; RGW placement rule name
   service_id: "foo"          # optional: target rgw.<service_id>
-  # Optional settings below are applied only when the bucket is first created:
   versioning: "Enabled"      # optional: "Enabled" | "Suspended"
   object_lock:               # optional (Object Lock keeps versioning enabled)
     enabled: true
@@ -167,9 +163,7 @@ spec:
     max_objects: 5000000     # -1 for unlimited
 ```
 
-The optional `versioning`, `object_lock`, and `quota` blocks are applied only at creation; existing
-buckets are left untouched. RGW access/secret keys are held in memory only — never logged, returned
-in errors, or written to run state.
+### Running an apply
 
 Apply it (background by default), then watch the run:
 
