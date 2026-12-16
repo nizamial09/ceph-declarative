@@ -230,6 +230,28 @@ Per-run state lives under `/var/lib/cephdecl/runs/<fsid>/`: the atomic `state.js
 `events.jsonl`, the raw `bootstrap.log`, the `apply.lock` flock held for the worker's life,
 and `worker.stderr`. Override the root with `--state-dir DIR` on both `apply` and `status`.
 
+## Using with Terraform
+
+`cephdecl` can be driven straight from Terraform for Day-0/Day-1 bootstrap and additive Day-2
+applies — no drift reconciliation, no destructive teardown. The example in
+[`examples/terraform/`](examples/terraform/) uses only Terraform's built-in `terraform_data`
+resource (`file` + `remote-exec` provisioners) to stage manifests on the bootstrap host over SSH,
+run `cephdecl apply`, and stream `cephdecl status --watch` into the apply output. There are no
+third-party providers.
+
+```sh
+cd examples/terraform
+cp terraform.tfvars.example terraform.tfvars   # set bootstrap_host, ssh_*, etc.
+terraform init
+terraform apply
+```
+
+For a fresh VM without the RPM, set `cephdecl_binary_path` (e.g. `../../bin/cephdecl`) to upload and
+install a locally-compiled binary first. Editing a manifest re-triggers an additive `cephdecl apply`
+on the next `terraform apply`. `terraform destroy` only drops the `terraform_data` record from state
+— it does **not** touch the Ceph cluster. See [`examples/terraform/README.md`](examples/terraform/README.md)
+for the full workflow.
+
 ## RPM Packaging
 
 The build is reproducible and offline: `make dist` stages a clean copy of the tree, runs

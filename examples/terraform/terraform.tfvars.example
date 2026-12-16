@@ -1,0 +1,24 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is gitignored; this .example is not.
+# Never put raw SSH private keys or cluster secrets in this file — reference the key by path only.
+
+# --- Target host -------------------------------------------------------------
+bootstrap_host       = "192.168.122.50"
+ssh_user             = "root"
+ssh_private_key_path = "~/.ssh/id_rsa"
+
+# --- Manifests ---------------------------------------------------------------
+# Local directory of cephdecl .yaml/.yml manifests (defaults to ../manifests).
+manifest_dir        = "../manifests"
+remote_manifest_dir = "/etc/cephdecl/manifests"
+
+# Optional: pin the cluster FSID (passed as --fsid). Leave empty to resolve from the manifest.
+# fsid = "588a44b8-db80-4573-820f-b2f4c4d0268a"
+
+# --- Installing cephdecl -----------------------------------------------------
+# Case A: cephdecl is already installed on the host (e.g. via `dnf install cephdecl`).
+#         Leave cephdecl_binary_path empty (the default) and nothing is uploaded.
+# cephdecl_binary_path = ""
+
+# Case B: fresh VM without the RPM. Point at a locally-compiled binary (`make build`); it is
+#         uploaded and installed to /usr/local/bin/cephdecl before apply.
+# cephdecl_binary_path = "../../bin/cephdecl"

@@ -29,3 +29,12 @@ state-dir/
 # OS cruft
 .DS_Store
 Thumbs.db
+
+# Terraform (examples/terraform/) — local state, cache, and real variable files.
+# No external providers are used here, so the provider lockfile is not committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl
