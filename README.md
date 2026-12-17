@@ -43,6 +43,11 @@ CGO_ENABLED=1 go vet ./...
 gofmt -l .                            # formatting check (no output = clean)
 ```
 
+The unit suite is offline and cluster-free. A separate, **destructive** end-to-end suite drives a
+throwaway VM through real cephadm/librados/RGW/Terraform via `make test-e2e` (gated behind the `e2e`
+build tag; requires `E2E_HOST` and `E2E_ALLOW_DESTRUCTIVE=1`). See
+[`test/e2e/README.md`](test/e2e/README.md).
+
 `make build` injects version metadata via `-ldflags` (derived from git when present,
 otherwise `0.1.0`/`unknown`). Inspect it with `bin/cephdecl version`.
 

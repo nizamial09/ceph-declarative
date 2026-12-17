@@ -41,7 +41,7 @@ RPMBUILD_DIR := $(DIST_DIR)/rpmbuild
 SPEC_SRC     := packaging/$(BINARY_NAME).spec
 SPEC_OUT     := $(RPMBUILD_DIR)/SPECS/$(BINARY_NAME).spec
 
-.PHONY: build test clean dist srpm rpm rpmprep
+.PHONY: build test test-e2e clean dist srpm rpm rpmprep
 
 build:
 	CGO_ENABLED=1 go build -trimpath \
@@ -50,6 +50,12 @@ build:
 
 test:
 	CGO_ENABLED=1 go test -v ./...
+
+# test-e2e: run the destructive end-to-end suite against a throwaway SSH-accessible VM. Gated by the
+# `e2e` build tag so it never runs under `make test`. Requires E2E_HOST and E2E_ALLOW_DESTRUCTIVE=1
+# (see test/e2e/README.md). Build the binary first with `make build`.
+test-e2e:
+	CGO_ENABLED=1 go test -tags=e2e -v -count=1 -timeout=20m ./test/e2e/...
 
 clean:
 	rm -rf $(BUILD_DIR) $(DIST_DIR)
