@@ -16,10 +16,40 @@ A provider implements:
 | `Kinds() []string` | The manifest `kind:` values this provider claims. |
 | `Validate(claimed, parsedManifest) error` | Pre-flight, cross-resource validation of its claimed documents. |
 | `Apply(ctx, env, claimed) error` | Reconcile the claimed resources against the ready cluster. |
+| `Plan(ctx, planEnv, claimed) ([]plan.Item, error)` | Read-only classification of the claimed resources for `cephdecl plan`. |
 
 `Env` carries only interfaces — `clients.ClusterClient`, `clients.CommandRunner`, and
 `ui.Reporter` — so a provider reaches the cluster and reports progress without touching run-state
 files or the terminal directly.
+
+## Read-only planning (`Plan` / `PlanEnv`)
+
+`cephdecl plan` is a read-only preview (see [02](02-execution-model.md)). Every provider implements
+`Plan`, so new protocols participate in `plan` uniformly without any change to core orchestrator
+code. `Plan` must **honestly reflect what `Apply` would do** and must never create, modify, or
+delete anything — and, like `Apply`, never leak key material into an `Item.Reason`, `Item.Details`,
+or an error.
+
+`PlanEnv` is the read-only counterpart to `Env`:
+
+- `ClusterExists bool` — when false the provider projects every declared resource as a `create`
+  **without issuing any cluster call** (Day-0 preview).
+- `TargetFSID string` — the resolved target FSID (traceability only).
+- `CephClient clients.ClusterClient` — the read-only cluster client; **nil whenever `ClusterExists`
+  is false**, so a provider guards against that before touching it.
+- `DeclaredServices []manifest.OrchestratorDocument` — a read-only view of the manifest's service
+  specs, so a provider can tell whether its backing daemon is declared in the same manifest even
+  when it is not yet running.
+
+`Registry.Plan` dispatches to each claiming provider in `Order()`-then-`Name()` sequence and
+concatenates their `plan.Item`s, so the overall plan lists resources in deterministic provider
+order. Each provider returns items tagged `Stage: "resources"` with its own `Provider` name.
+
+`plan.Item` carries an `Action` — `create` (`+`), `configure` (`~`), `noop` (`=`), or `unknown`
+(`?`). `configure` denotes an *additive* change to an existing resource and exists for future
+providers that reconcile existing objects; **v1 create-if-absent providers never emit it**, because
+they leave existing objects untouched. A provider emits `unknown` when it cannot inspect live state
+read-only without mutating the cluster (e.g. a prerequisite credential is not yet provisioned).
 
 ## Registry & composition root
 

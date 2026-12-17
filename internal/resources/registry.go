@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
+	"github.com/nizamial09/ceph-declarative/internal/plan"
 )
 
 // Registry holds the set of registered resource providers and dispatches resources to them
@@ -83,6 +84,25 @@ func (r *Registry) Apply(ctx context.Context, env Env, resources []manifest.RawR
 		}
 	}
 	return nil
+}
+
+// Plan dispatches each provider's claimed resources to its read-only Plan in Order() sequence,
+// concatenating the returned items so the overall plan lists resources in deterministic provider
+// order. Providers with no claimed resources are skipped. It mutates nothing.
+func (r *Registry) Plan(ctx context.Context, env PlanEnv, resources []manifest.RawResource) ([]plan.Item, error) {
+	var items []plan.Item
+	for _, provider := range r.providersInOrder() {
+		claimed := resourcesForProvider(provider, resources)
+		if len(claimed) == 0 {
+			continue
+		}
+		providerItems, err := provider.Plan(ctx, env, claimed)
+		if err != nil {
+			return nil, fmt.Errorf("resource provider %q failed to plan: %w", provider.Name(), err)
+		}
+		items = append(items, providerItems...)
+	}
+	return items, nil
 }
 
 // providersInOrder returns registered providers sorted deterministically by Order() then

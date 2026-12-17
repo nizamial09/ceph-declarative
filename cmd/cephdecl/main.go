@@ -23,6 +23,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+	case "plan":
+		if err := runPlan(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 	case "status":
 		if err := runStatus(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -77,6 +82,9 @@ func printUsage() {
 		"         .yaml/.yml, skipping hidden and non-YAML files like README.md). A Day-2 apply may\n"+
 		"         omit ClusterSpec and target an existing cluster via --fsid or a `kind: ClusterRef`\n"+
 		"         document; with neither, the single local cluster is auto-detected.\n"+
+		"  cephdecl plan -f <manifest.yaml|dir> [-f ...] [--fsid UUID] [--json]\n"+
+		"      Read-only dry-run preview of what apply would do (create/configure/noop/unknown).\n"+
+		"      Makes no changes, spawns no worker, and writes no run state.\n"+
 		"  cephdecl status [--fsid UUID | --manifest <manifest.yaml>] [--state-dir DIR]\n"+
 		"                  [--watch|-w] [--json] [--services] [--events N] [-v]\n"+
 		"                  [--logs [--tail N] [--follow|-f]]\n"+

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
+	"github.com/nizamial09/ceph-declarative/internal/plan"
 )
 
 // mockProvider is a configurable Provider used to exercise registry ordering and dispatch
@@ -17,8 +18,11 @@ type mockProvider struct {
 	kinds        []string
 	validateErr  error
 	applyErr     error
+	planErr      error
 	validateSeen [][]manifest.RawResource
 	applySeen    [][]manifest.RawResource
+	planSeen     [][]manifest.RawResource
+	planEnvSeen  []PlanEnv
 }
 
 func (m *mockProvider) Name() string    { return m.name }
@@ -33,6 +37,26 @@ func (m *mockProvider) Validate(resources []manifest.RawResource, _ *manifest.Pa
 func (m *mockProvider) Apply(_ context.Context, _ Env, resources []manifest.RawResource) error {
 	m.applySeen = append(m.applySeen, resources)
 	return m.applyErr
+}
+
+func (m *mockProvider) Plan(_ context.Context, env PlanEnv, resources []manifest.RawResource) ([]plan.Item, error) {
+	m.planSeen = append(m.planSeen, resources)
+	m.planEnvSeen = append(m.planEnvSeen, env)
+	if m.planErr != nil {
+		return nil, m.planErr
+	}
+	items := make([]plan.Item, 0, len(resources))
+	for _, resource := range resources {
+		items = append(items, plan.Item{
+			Stage:    plan.StageResources,
+			Provider: m.name,
+			Kind:     resource.Kind,
+			Name:     resource.Kind,
+			Action:   plan.ActionCreate,
+			DocIndex: resource.DocIndex,
+		})
+	}
+	return items, nil
 }
 
 func resource(kind string, docIndex int) manifest.RawResource {
@@ -161,6 +185,41 @@ func TestKnownKindsSorted(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("expected %v, got %v", want, got)
 		}
+	}
+}
+
+func TestPlanDispatchesInOrderAndPassesEnv(t *testing.T) {
+	second := &mockProvider{name: "second", order: 20, kinds: []string{"B"}}
+	first := &mockProvider{name: "first", order: 10, kinds: []string{"A"}}
+	registry := NewRegistry(second, first)
+
+	env := PlanEnv{ClusterExists: true, TargetFSID: "fsid-9"}
+	items, err := registry.Plan(context.Background(), env, []manifest.RawResource{resource("B", 1), resource("A", 2)})
+	if err != nil {
+		t.Fatalf("unexpected plan error: %v", err)
+	}
+	// Items are concatenated in provider Order(): first (10) then second (20).
+	if len(items) != 2 || items[0].Provider != "first" || items[1].Provider != "second" {
+		t.Fatalf("items out of provider order: %+v", items)
+	}
+	// Every provider with claimed resources receives the same read-only env.
+	for _, provider := range []*mockProvider{first, second} {
+		if len(provider.planEnvSeen) != 1 || !provider.planEnvSeen[0].ClusterExists || provider.planEnvSeen[0].TargetFSID != "fsid-9" {
+			t.Fatalf("provider %q saw wrong env: %+v", provider.name, provider.planEnvSeen)
+		}
+	}
+}
+
+func TestPlanPropagatesProviderError(t *testing.T) {
+	boom := errors.New("cannot inspect")
+	registry := NewRegistry(&mockProvider{name: "rgw", kinds: []string{"RGWUser"}, planErr: boom})
+
+	_, err := registry.Plan(context.Background(), PlanEnv{}, []manifest.RawResource{resource("RGWUser", 1)})
+	if !errors.Is(err, boom) {
+		t.Fatalf("expected wrapped provider error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "rgw") {
+		t.Fatalf("error should name the provider: %v", err)
 	}
 }
 

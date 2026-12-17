@@ -59,6 +59,33 @@ cephdecl apply -f examples/manifests/        # a directory of split files
 cephdecl apply -f cluster.yaml -f rgw/       # mix files and directories
 ```
 
+### Previewing changes (`cephdecl plan`)
+
+`cephdecl plan` is a read-only dry run: it prints exactly what `cephdecl apply` would do without
+changing anything, spawning a worker, or writing run state. It takes the same repeatable `-f` /
+`--file` inputs and `--fsid` as `apply`, plus `--json` and `-v` / `--verbose`:
+
+```sh
+cephdecl plan -f cluster.yaml                 # compact human-readable preview to stdout
+cephdecl plan -f cluster.yaml -v              # or --verbose: list every resource and its details
+cephdecl plan -f examples/manifests/ --json   # machine-readable JSON for CI / scripting
+cephdecl plan -f day2-rgw.yaml --fsid 588a44b8-db80-4573-820f-b2f4c4d0268a
+```
+
+The default output stays compact even for large clusters (hundreds of hosts, thousands of
+users/buckets): a header, a high-level per-kind count table (`CREATE` / `CONFIGURE` / `UNCHANGED`,
+plus `UNKNOWN` only when relevant), and a `Changes:` section that previews up to five resource names
+per group and collapses the rest into `... (+N more)`. `-v` / `--verbose` lists every individual
+resource with its details, and `--json` always returns the full result (items, per-action
+`summary`, and per-kind `breakdown`).
+
+Each declared resource is classified with a marker: `+` create (absent), `~` configure (additive
+change to an existing resource), `=` noop (already exists, left untouched), or `?` unknown (live
+state cannot be inspected read-only, e.g. before `cephdecl-admin` is bootstrapped). On a host with
+no cluster yet, `plan` previews the Day-0 bootstrap; against an existing cluster it inspects live
+hosts, services, and RGW resources read-only and verifies the live FSID matches the target. Exit
+code is `0` on success, non-zero on a validation or connection error.
+
 A complete split-manifest layout and apply recipes live in [`examples/manifests/`](examples/manifests/).
 A minimal single-file manifest:
 

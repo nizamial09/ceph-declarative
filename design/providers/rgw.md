@@ -136,6 +136,34 @@ from the manifest; in-place updates are **Planned / Future**
 - **Summary:** a concise combined stage summary omits zero-count types, e.g.
   `reconciled 1 RGW account (1 created), 2 RGW account users (1 created, 1 already exists), 1 RGW bucket (1 created)`.
 
+## Read-Only Planning
+
+`Plan` is the read-only counterpart to `Apply` for `cephdecl plan` (see
+[../02-execution-model.md](../02-execution-model.md)). It classifies each declared resource in the
+same logical order `Apply` uses — refined to list the account **root** user before non-root users:
+`RGWAccount` → root `RGWAccountUser` → non-root `RGWAccountUser` → `RGWUser` → `RGWBucket`, per
+service — and **never** creates `cephdecl-admin`, accounts, users, buckets, or anything else.
+
+- **`ClusterExists: false` (Day-0):** every resource is projected as `create`
+  ("cluster not yet bootstrapped") with concise non-secret `Details` (e.g. `account_root=true`,
+  `object_lock=GOVERNANCE (30d)`, `quota=...`, `versioning=...`, `owner=...`). No cluster call is made.
+- **Cluster up, target RGW service not running yet:** `discoverRGWEndpoint` finds no running daemon,
+  so the service's resources are `create` ("RGW service not yet running").
+- **RGW running, `cephdecl-admin` present:** the provider looks up `cephdecl-admin` **read-only**
+  (via the `mgr/rgw` `rgw admin user info` query only — it never enables a module, adds caps, or
+  creates the user), builds an Admin Ops client, and classifies each resource with a single
+  read-only `GetAccount` / `GetUser` / `GetBucketInfo`: missing → `create` ("not found"), existing →
+  `noop` ("already exists (untouched)"). A `noop` item carries no `Details` (the existing object is
+  left untouched, so advertising its declared config would mislead).
+- **RGW running, `cephdecl-admin` absent (or the read-only admin path unavailable):** the Admin Ops
+  API cannot be reached without provisioning the admin credential, which `plan` must not do, so every
+  resource is `unknown` ("cephdecl-admin not yet bootstrapped (read-only plan)").
+
+Because v1 is strictly create-if-absent, `Plan` emits only `create` / `noop` / `unknown` and never
+`configure`: `Apply` does not reconcile existing objects (no in-place updates, no policy attachment),
+so `plan` honestly reports existing resources as untouched. Key material never appears in any item,
+detail, or error.
+
 ## Testing Strategy
 
 All tests are offline and `-race` clean, using in-package fakes for `rgwAdminClient`,
@@ -152,5 +180,9 @@ and invalid `versioning`/`object_lock`/`quota` combinations; and Apply-order ass
 cross-component call log (existing bucket skips every config call; keyed owner runs
 `CreateBucket → PutObjectLockConfiguration → SetIndividualBucketQuota`; keyless owner runs
 `CreateBucket → PutObjectLockConfiguration → LinkBucket → SetIndividualBucketQuota`; standalone
-versioning calls `PutBucketVersioning`; quota resolves an account-id owner from the live bucket). No
-test touches a live cluster.
+versioning calls `PutBucketVersioning`; quota resolves an account-id owner from the live bucket).
+Read-only `Plan` coverage adds: Day-0 projection (all `create`, correct ordering and non-secret
+details, zero cluster calls); RGW-not-running projection; a live-cluster mix of `create`/`noop` with
+an existing `cephdecl-admin`; and a live cluster **without** `cephdecl-admin` that asserts `Plan`
+returns `unknown` and never builds an Admin Ops client, creates the admin, or issues any mutating
+call. No test touches a live cluster.

@@ -90,6 +90,9 @@ type rgwUserSpec struct {
 	// docIndex is the 1-based document position, carried for error messages. It is not a
 	// YAML field; it is stamped from the RawResource during parsing.
 	docIndex int `yaml:"-"`
+	// sourceFile is the manifest file the document came from, stamped during parsing for
+	// plan traceability. It is not a YAML field.
+	sourceFile string `yaml:"-"`
 }
 
 // parseRGWUser strictly decodes one RawResource into an rgwUserSpec. Unknown YAML fields are
@@ -104,6 +107,7 @@ func parseRGWUser(resource manifest.RawResource) (rgwUserSpec, error) {
 	}
 	spec := document.Spec
 	spec.docIndex = resource.DocIndex
+	spec.sourceFile = resource.SourceFile
 	return spec, nil
 }
 
@@ -199,7 +203,8 @@ type rgwAccountUserSpec struct {
 	AccountRoot bool   `yaml:"account_root"`
 	Tenant      string `yaml:"tenant"`
 
-	docIndex int `yaml:"-"`
+	docIndex   int    `yaml:"-"`
+	sourceFile string `yaml:"-"`
 }
 
 // base projects the common user fields so RGWAccountUser can reuse rgwUserSpec's helpers
@@ -215,6 +220,7 @@ func (spec rgwAccountUserSpec) base() rgwUserSpec {
 		GenerateKey: spec.GenerateKey,
 		ServiceID:   spec.ServiceID,
 		docIndex:    spec.docIndex,
+		sourceFile:  spec.sourceFile,
 	}
 }
 
@@ -230,6 +236,7 @@ func parseRGWAccountUser(resource manifest.RawResource) (rgwAccountUserSpec, err
 	}
 	spec := document.Spec
 	spec.docIndex = resource.DocIndex
+	spec.sourceFile = resource.SourceFile
 	return spec, nil
 }
 
@@ -254,7 +261,8 @@ type rgwAccountSpec struct {
 	MaxAccessKeys *int64 `yaml:"max_access_keys"`
 	ServiceID     string `yaml:"service_id"`
 
-	docIndex int `yaml:"-"`
+	docIndex   int    `yaml:"-"`
+	sourceFile string `yaml:"-"`
 }
 
 // parseRGWAccount strictly decodes one RawResource into an rgwAccountSpec, rejecting unknown
@@ -269,6 +277,7 @@ func parseRGWAccount(resource manifest.RawResource) (rgwAccountSpec, error) {
 	}
 	spec := document.Spec
 	spec.docIndex = resource.DocIndex
+	spec.sourceFile = resource.SourceFile
 	return spec, nil
 }
 
@@ -358,7 +367,8 @@ type rgwBucketSpec struct {
 	ObjectLock *objectLockSpec  `yaml:"object_lock"`
 	Quota      *bucketQuotaSpec `yaml:"quota"`
 
-	docIndex int `yaml:"-"`
+	docIndex   int    `yaml:"-"`
+	sourceFile string `yaml:"-"`
 }
 
 // objectLockSpec is the optional S3 Object Lock configuration for a new bucket. Enabled turns Object
@@ -429,6 +439,7 @@ func parseRGWBucket(resource manifest.RawResource) (rgwBucketSpec, error) {
 	}
 	spec := document.Spec
 	spec.docIndex = resource.DocIndex
+	spec.sourceFile = resource.SourceFile
 	return spec, nil
 }
 

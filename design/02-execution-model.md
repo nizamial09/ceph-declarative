@@ -2,8 +2,9 @@
 
 `cephdecl apply` runs in two phases: a fast synchronous **pre-flight** in the caller's process,
 then a **detached worker** that executes the pipeline. `cephdecl status` reads the worker's
-file-backed state. Entry dispatch is in `cmd/cephdecl/main.go` (`apply`, `status`, `version`, and
-the hidden `__worker`).
+file-backed state. `cephdecl plan` is a separate, fully synchronous, read-only preview (below).
+Entry dispatch is in `cmd/cephdecl/main.go` (`apply`, `plan`, `status`, `version`, and the hidden
+`__worker`).
 
 ## Phase 1 — Foreground pre-flight (`cmd/cephdecl/apply.go`)
 
@@ -42,6 +43,52 @@ The worker (`cmd/cephdecl/worker.go`) adopts the inherited lock fd, reloads `sta
 its PID, renders to `ui.Discard()` (nothing watches its terminal), and runs the same
 `runPipeline`. All operator visibility comes from the state/event files `status` reads. Because it
 is `Setsid`-detached, it survives the caller's shell closing or SSH dropping.
+
+## `cephdecl plan` — read-only preview (`cmd/cephdecl/plan.go`, `internal/orchestrator/plan.go`)
+
+`plan` is a synchronous dry run that reports what an `apply` of the same manifest would do, with
+**zero side effects**: it never spawns `__worker`, never acquires the `apply.lock`, never writes
+`state.json` / `events.jsonl` / `bootstrap.log`, never runs `cephadm`, and never mutates the
+cluster. It is a hard invariant — a `plan` that changes anything is a bug.
+
+The command layer reuses `apply`'s exact pre-flight (`resolveManifestPaths` →
+`manifest.LoadManifests` → `resolveTargetFSID` → `resourceRegistry().Validate`), so validation
+logic is not duplicated, then calls `orchestrator.Plan(ctx, PlanOptions)` and prints the resulting
+`plan.Result` to **stdout** — human-readable by default, or `--json` for machines. Validation and
+connection errors go to stderr (via `main`), exit non-zero; success exits `0`. `plan` takes the
+same repeatable `-f` / `--file` and `--fsid` as `apply`, plus `--json` and `-v` / `--verbose`.
+
+`orchestrator.Plan` decides Day-0 vs Day-2 from a read-only, CGO-free local-cluster discovery
+(injected `DiscoverLocalFSIDs`, a filesystem scan — not a cluster call):
+
+- **No local cluster, `ClusterSpec` present (Day-0):** project the `ClusterSpec` as `create`, every
+  `HostSpec`/`ServiceSpec` as `create` ("cluster not yet bootstrapped"), and invoke each provider's
+  `Plan` with `ClusterExists: false`. No cluster connection is opened.
+- **No local cluster, no `ClusterSpec`:** fail fast (`ErrNoClusterForDay2`), mirroring `apply`'s
+  Day-2 "nothing to target" error.
+- **Local cluster exists (Day-2):** connect read-only (injected `Connect`), verify the live FSID
+  against the resolved target (fail fast on mismatch), mark `ClusterSpec` as `noop`, classify each
+  `HostSpec` (`orch host ls`) and `ServiceSpec` (`orch ls`) as `create`/`noop` against live state,
+  and invoke each provider's `Plan` with `ClusterExists: true` and the live client.
+
+The model lives in the dependency-free leaf package `internal/plan`: an `Action`
+(`create` `+` / `configure` `~` / `noop` `=` / `unknown` `?`), an `Item` (stage, provider, kind,
+name, action, reason, optional source/doc traceability and non-secret detail notes), a `Summary`
+(per-action counts), a `Breakdown` of `KindSummary` entries (per-(stage, provider, kind) counts in
+canonical-stage-then-first-seen order, so execution order is preserved, not alphabetized), and a
+`Result` tying them together (target FSID, cluster-exists flag, items, summary, breakdown).
+
+The text renderer (`FormatText(result, FormatOptions)`) is designed to stay readable from tiny
+manifests up to clusters with hundreds of hosts and thousands of users/buckets. It always prints a
+header (cluster + Day-0/existing mode) and the high-level count table. By **default** (compact) it
+then prints a `Changes:` section of only the actionable items (create/configure/unknown), grouped by
+`(stage, action, kind)`, previewing up to `FormatOptions.PreviewLimit` (default 5) names per group
+and collapsing the rest into `... (+N more)`; `noop` items are reflected only in the table, and
+boilerplate reasons are never repeated per line. With `FormatOptions.Verbose` it lists every item
+with markers and indented details instead. The footer is the one-line summary, a `--verbose` hint
+when compact output folded detail away, and the "No changes were made." read-only guarantee. The
+`--json` serializer emits the full `Result` (items, summary, breakdown). Secret hygiene is identical
+to `apply`: no key material appears in any item, detail, or error.
 
 ## Concurrency & persistence (`internal/runstate/`)
 
