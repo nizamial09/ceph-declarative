@@ -71,13 +71,6 @@ func (r *Recorder) Event(msg string, attrs ...slog.Attr) {
 	r.inner.Event(msg, attrs...)
 }
 
-func (r *Recorder) Warn(msg string, attrs ...slog.Attr) {
-	r.mu.Lock()
-	r.appendLocked(Event{Level: "warn", Stage: r.current, Message: msg, Attrs: attrsToMap(attrs)})
-	r.mu.Unlock()
-	r.inner.Warn(msg, attrs...)
-}
-
 func (r *Recorder) Progress(key, msg string, attrs ...slog.Attr) {
 	r.mu.Lock()
 	r.updateSummaryLocked(msg)

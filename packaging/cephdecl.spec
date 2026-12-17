@@ -24,9 +24,12 @@ BuildRequires:  golang >= 1.26
 BuildRequires:  librados-devel
 BuildRequires:  systemd-rpm-macros
 
-# cephadm is invoked for bootstrap; the librados.so.2()(64bit) runtime dependency is
+# cephadm is deliberately NOT an RPM dependency. It is tied to a specific Ceph release, and
+# cephdecl is version-agnostic: it only shells out to whatever `cephadm` the operator has
+# installed for the Ceph version they chose to deploy. Pinning it here would couple cephdecl to
+# one packaged cephadm/Ceph version. Operators install the matching cephadm themselves.
+# The librados.so.2()(64bit) runtime dependency (the cgo-linked client library) IS still
 # auto-detected from the ELF binary by rpmbuild's dependency generator.
-Requires:       cephadm
 
 %description
 cephdecl is a standalone Go CLI for declarative Day-0 to Day-2 Ceph deployment. It parses

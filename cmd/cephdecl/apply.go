@@ -212,11 +212,16 @@ func runApply(args []string) error {
 
 	// --- Foreground mode: run inline ---
 	if *foreground {
-		state.PID = os.Getpid()
-		_ = state.Write(layout.StatePath())
-
 		terminalReporter := ui.New(ui.Options{Out: os.Stderr, Level: logLevel, Format: logFormat})
 		recorder := runstate.NewRecorder(terminalReporter, layout, state)
+
+		// Record the foreground PID so `status` can report it. A failure here is non-fatal:
+		// the pipeline still runs and the state file was already written above; status just
+		// would not show the live PID. Surface it rather than dropping it silently.
+		state.PID = os.Getpid()
+		if err := state.Write(layout.StatePath()); err != nil {
+			terminalReporter.WarnThrottled("pid-write", "failed to persist foreground run PID: "+err.Error())
+		}
 
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

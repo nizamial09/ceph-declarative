@@ -317,10 +317,12 @@ sudo dnf install -y ./dist/rpmbuild/RPMS/x86_64/cephdecl-*.x86_64.rpm
 cephdecl version
 
 # Inspect the package metadata without installing.
-rpm -qp --requires ./dist/rpmbuild/RPMS/x86_64/cephdecl-*.x86_64.rpm   # cephadm, librados.so.2
+rpm -qp --requires ./dist/rpmbuild/RPMS/x86_64/cephdecl-*.x86_64.rpm   # librados.so.2
 rpm -qp --list     ./dist/rpmbuild/RPMS/x86_64/cephdecl-*.x86_64.rpm   # /usr/bin/cephdecl, tmpfiles.d
 ```
 
 The package installs `/usr/bin/cephdecl` and a tmpfiles config
-(`/usr/lib/tmpfiles.d/cephdecl.conf`) that creates `/var/lib/cephdecl` (`0700`) on install;
-`cephadm` and `librados.so.2` are declared as runtime dependencies.
+(`/usr/lib/tmpfiles.d/cephdecl.conf`) that creates `/var/lib/cephdecl` (`0700`) on install. Only
+`librados.so.2` (the cgo-linked client library) is a declared runtime dependency. `cephadm` is
+**not** an RPM dependency: it is tied to a specific Ceph release, so you install the `cephadm`
+matching the Ceph version you intend to deploy, and cephdecl shells out to whatever is on `PATH`.

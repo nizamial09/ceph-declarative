@@ -53,8 +53,6 @@ type Reporter interface {
 	Stage(name, startMsg string) StageHandle
 	// Event logs an info-level sub-step (e.g. one batch applied).
 	Event(msg string, attrs ...slog.Attr)
-	// Warn logs a warning immediately.
-	Warn(msg string, attrs ...slog.Attr)
 	// Progress logs a high-frequency info line keyed by key. In an interactive TTY
 	// it redraws in place; otherwise it emits only on change plus a heartbeat.
 	Progress(key, msg string, attrs ...slog.Attr)
@@ -165,10 +163,6 @@ func (r *reporter) Stage(name, startMsg string) StageHandle {
 
 func (r *reporter) Event(msg string, attrs ...slog.Attr) {
 	r.log(slog.LevelInfo, glyphEvent, "", msg, attrs)
-}
-
-func (r *reporter) Warn(msg string, attrs ...slog.Attr) {
-	r.log(slog.LevelWarn, glyphWarn, "", msg, attrs)
 }
 
 func (r *reporter) Progress(key, msg string, attrs ...slog.Attr) {
@@ -345,7 +339,6 @@ type discardReporter struct{}
 
 func (discardReporter) Stage(string, string) StageHandle           { return discardStage{} }
 func (discardReporter) Event(string, ...slog.Attr)                 {}
-func (discardReporter) Warn(string, ...slog.Attr)                  {}
 func (discardReporter) Progress(string, string, ...slog.Attr)      {}
 func (discardReporter) WarnThrottled(string, string, ...slog.Attr) {}
 func (discardReporter) StreamWriters(string) (io.Writer, io.Writer) {

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nizamial09/ceph-declarative/internal/cephstate"
 )
 
 // rootCACertName is the cephadm-managed cluster root CA stored in the orchestrator cert store.
@@ -38,12 +40,6 @@ type orchDaemon struct {
 
 func (d orchDaemon) running() bool {
 	return strings.EqualFold(d.StatusDesc, "running") || d.Status == 1
-}
-
-// orchHost is the subset of `orch host ls` JSON the provider reads.
-type orchHost struct {
-	Hostname string `json:"hostname"`
-	Addr     string `json:"addr"`
 }
 
 // orchService is the subset of `orch ls` JSON the provider reads (for TLS and fallback port).
@@ -79,8 +75,8 @@ func discoverRGWEndpoint(commander clusterCommander, serviceID string) (rgwEndpo
 	if err != nil {
 		return rgwEndpoint{}, fmt.Errorf("failed to list cluster hosts: %w", err)
 	}
-	var hosts []orchHost
-	if err := json.Unmarshal(hostsJSON, &hosts); err != nil {
+	hosts, err := cephstate.DecodeHosts(hostsJSON)
+	if err != nil {
 		return rgwEndpoint{}, fmt.Errorf("failed to parse cluster host list: %w", err)
 	}
 	hostAddr, err := addressForHost(hosts, daemon.Hostname)
@@ -138,7 +134,7 @@ func selectRGWDaemon(daemons []orchDaemon, serviceID string) (orchDaemon, error)
 }
 
 // addressForHost resolves a daemon's host to its cluster address.
-func addressForHost(hosts []orchHost, hostname string) (string, error) {
+func addressForHost(hosts []cephstate.HostEntry, hostname string) (string, error) {
 	for _, host := range hosts {
 		if host.Hostname == hostname {
 			if strings.TrimSpace(host.Addr) != "" {

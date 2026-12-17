@@ -80,12 +80,6 @@ func TestRADOSClusterClientMethodsAfterCloseReportClosed(t *testing.T) {
 	if _, err := client.ListOrchestratorHosts(); !errors.Is(err, ErrConnectionClosed) {
 		t.Fatalf("ListOrchestratorHosts: want ErrConnectionClosed, got %v", err)
 	}
-	if err := client.SetConfigKey("k", []byte("v")); !errors.Is(err, ErrConnectionClosed) {
-		t.Fatalf("SetConfigKey: want ErrConnectionClosed, got %v", err)
-	}
-	if _, found, err := client.GetConfigKey("k"); found || !errors.Is(err, ErrConnectionClosed) {
-		t.Fatalf("GetConfigKey: want (false, ErrConnectionClosed), got (%v, %v)", found, err)
-	}
 }
 
 // TestRADOSClusterClientCloseRace runs many reader methods concurrently with repeated

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nizamial09/ceph-declarative/internal/cephstate"
 	"github.com/nizamial09/ceph-declarative/internal/runstate"
 )
 
@@ -152,7 +153,7 @@ func renderClusterHealth(builder *strings.Builder, live *LiveSummary, opts rende
 			continue
 		}
 		total++
-		target := effectiveServiceTarget(service.Size, live.SchedulableHosts)
+		target := cephstate.EffectiveServiceTarget(service.Size, live.SchedulableHosts)
 		if target > 0 && service.Running >= target {
 			readyCount++
 			// Aggregate by running daemon totals per service_type (matching orch ls
@@ -182,7 +183,7 @@ func renderClusterHealth(builder *strings.Builder, live *LiveSummary, opts rende
 	}
 	fmt.Fprintf(builder, "  Services   %d/%d ready", readyCount, total)
 	if readyCount > 0 {
-		fmt.Fprintf(builder, " · %d %s%s", readyDaemonTotal, plural("daemon", readyDaemonTotal), aggregated)
+		fmt.Fprintf(builder, " · %d %s%s", readyDaemonTotal, cephstate.Plural("daemon", readyDaemonTotal), aggregated)
 	}
 	builder.WriteString("\n")
 
@@ -282,16 +283,6 @@ func serviceStatus(service liveServiceEntry) string {
 	default:
 		return "ready"
 	}
-}
-
-// effectiveServiceTarget caps a service's desired daemon count by the schedulable host count
-// so non-colocated services (mon/mgr/crash) whose placement exceeds the hosts are judged
-// against what cephadm can actually reach. When the host count is unknown (0), no cap applies.
-func effectiveServiceTarget(rawTarget, schedulableHosts int) int {
-	if schedulableHosts > 0 && schedulableHosts < rawTarget {
-		return schedulableHosts
-	}
-	return rawTarget
 }
 
 // serviceType returns the service type prefix of a service name ("rgw.east" -> "rgw",

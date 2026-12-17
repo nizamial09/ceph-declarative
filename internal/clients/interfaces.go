@@ -11,11 +11,8 @@ type ClusterClient interface {
 	ClusterFSID() (string, error)
 	ApplyOrchestratorSpecs(yamlPayload []byte) (string, error)
 	ListOrchestratorServices(serviceType string) ([]byte, error)
-	ListOrchestratorDaemons(daemonType string) ([]byte, error)
 	ListOrchestratorHosts() ([]byte, error)
 	ClusterStatusJSON() ([]byte, error)
-	SetConfigKey(key string, payload []byte) error
-	GetConfigKey(key string) ([]byte, bool, error)
 }
 
 // CommandRunner executes host binaries (such as cephadm) and Ceph CLI tools (with cephadm shell fallback).

@@ -10,33 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nizamial09/ceph-declarative/internal/clients/clientstest"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 )
 
 type scaleMockClusterClient struct {
+	clientstest.FakeClusterClient
 	applyCalls         atomic.Int32
 	failOnCall         int32
 	recordedBatchSizes []int
 }
 
-func (mock *scaleMockClusterClient) Close() {}
 func (mock *scaleMockClusterClient) ClusterFSID() (string, error) {
 	return "588a44b8-db80-4573-820f-b2f4c4d0268a", nil
-}
-func (mock *scaleMockClusterClient) ListOrchestratorServices(_ string) ([]byte, error) {
-	return []byte("[]"), nil
-}
-
-func (mock *scaleMockClusterClient) ListOrchestratorHosts() ([]byte, error) {
-	return []byte("[]"), nil
-}
-func (mock *scaleMockClusterClient) ListOrchestratorDaemons(_ string) ([]byte, error) {
-	return []byte("[]"), nil
-}
-func (mock *scaleMockClusterClient) ClusterStatusJSON() ([]byte, error)    { return []byte("{}"), nil }
-func (mock *scaleMockClusterClient) SetConfigKey(_ string, _ []byte) error { return nil }
-func (mock *scaleMockClusterClient) GetConfigKey(_ string) ([]byte, bool, error) {
-	return nil, false, nil
 }
 
 func (mock *scaleMockClusterClient) ApplyOrchestratorSpecs(yamlPayload []byte) (string, error) {

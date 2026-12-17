@@ -163,11 +163,11 @@ func TestApplySkipsProvidersWithNoResources(t *testing.T) {
 	}
 }
 
-func TestDefaultRegistryRejectsAllResources(t *testing.T) {
-	// No provider is wired yet: every declared resource kind must be rejected.
-	err := DefaultRegistry().Validate([]manifest.RawResource{resource("RGWUser", 1)}, nil)
+func TestEmptyRegistryRejectsAllResources(t *testing.T) {
+	// No provider is wired: every declared resource kind must be rejected.
+	err := NewRegistry().Validate([]manifest.RawResource{resource("RGWUser", 1)}, nil)
 	if err == nil {
-		t.Fatal("expected default (empty) registry to reject all resource kinds")
+		t.Fatal("expected an empty registry to reject all resource kinds")
 	}
 }
 

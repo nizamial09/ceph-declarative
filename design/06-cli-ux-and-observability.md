@@ -5,22 +5,29 @@ stable payload, without the two mixing.
 
 ## Command surface & help
 
-`cmd/cephdecl/main.go` dispatches `apply`, `status`, `version` (`--version`), and the hidden
+`cmd/cephdecl/main.go` dispatches `apply`, `plan`, `status`, `version` (`--version`), and the hidden
 `__worker`. Help is two-level:
 
 - **Root help** is a concise, hand-written usage summary (`printUsage`) covering the public
   commands and their common flags. `__worker` is deliberately omitted — it is an internal
   self-exec target, not a user command.
 - **Per-subcommand help** comes from each command's `flag.FlagSet` (`flag.ContinueOnError`): the
-  Go flag package prints the full flag list with descriptions on `-h`/invalid input. `apply` and
-  `status` flags carry real usage strings for this reason; the worker's do not (it is never invoked
-  by hand).
+  Go flag package prints the full flag list with descriptions on `-h`/invalid input. `apply`,
+  `plan`, and `status` flags carry real usage strings for this reason; the worker's do not (it is
+  never invoked by hand).
+
+`plan` is a read-only, synchronous dry-run: it reuses `apply`'s exact manifest load, FSID
+resolution, and provider validation, then delegates to `orchestrator.Plan` (no worker, no flock, no
+`state.json`/`events.jsonl`, no cephadm, no cluster mutation) and prints a Day-0 (create) or Day-2
+(diff against live state) preview. It takes `-f`, `--fsid`, `--config`/`--keyring`, `--json`, and
+`--verbose`.
 
 ## stdout vs stderr vs exit codes
 
 - **stdout is the machine interface.** `version`, `status` (default human table is also stdout),
-  `status --json`, and `status --services` write their payload to stdout. `status --json` emits a
-  single machine-readable document — the intended integration point.
+  `status --json`, `status --services`, and `plan` (both the human preview and `plan --json`) write
+  their payload to stdout. `status --json` and `plan --json` each emit a single machine-readable
+  document — the intended integration point.
 - **stderr is for humans and logs.** All progress, stage output, warnings, and the `apply` startup
   summary go to stderr via `internal/ui`. Internal packages never call `fmt.Print*` or touch
   `os.Stdout`/`os.Stderr`; they take a `ui.Reporter` (see [02](02-execution-model.md)).

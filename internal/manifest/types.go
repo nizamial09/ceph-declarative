@@ -38,18 +38,6 @@ type ClusterNetworkConfig struct {
 	ClusterNetwork string `yaml:"cluster_network"`
 }
 
-type RegistryAuthConfig struct {
-	URL      string `yaml:"url"`
-	Username string `yaml:"username"`
-	Password string `yaml:"password"`
-}
-
-type BootstrapFlagOptions struct {
-	SkipMonitoringStack      bool   `yaml:"skip_monitoring_stack"`
-	InitialDashboardPassword string `yaml:"initial_dashboard_password"`
-	AllowFQDNHostname        bool   `yaml:"allow_fqdn_hostname"`
-}
-
 type OrchestratorDocument struct {
 	ServiceType string
 	ServiceID   string

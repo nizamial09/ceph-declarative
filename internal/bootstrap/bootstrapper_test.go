@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nizamial09/ceph-declarative/internal/clients/clientstest"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 )
 
@@ -46,18 +47,11 @@ func (runner *fakeCommandRunner) RunCephTool(_ context.Context, _ string, _ ...s
 }
 
 type fakeFSIDClient struct {
+	clientstest.FakeClusterClient
 	liveFSID string
 }
 
-func (client *fakeFSIDClient) Close()                                            {}
-func (client *fakeFSIDClient) ClusterFSID() (string, error)                      { return client.liveFSID, nil }
-func (client *fakeFSIDClient) ApplyOrchestratorSpecs(_ []byte) (string, error)   { return "", nil }
-func (client *fakeFSIDClient) ListOrchestratorServices(_ string) ([]byte, error) { return nil, nil }
-func (client *fakeFSIDClient) ListOrchestratorHosts() ([]byte, error)            { return nil, nil }
-func (client *fakeFSIDClient) ListOrchestratorDaemons(_ string) ([]byte, error)  { return nil, nil }
-func (client *fakeFSIDClient) ClusterStatusJSON() ([]byte, error)                { return nil, nil }
-func (client *fakeFSIDClient) SetConfigKey(_ string, _ []byte) error             { return nil }
-func (client *fakeFSIDClient) GetConfigKey(_ string) ([]byte, bool, error)       { return nil, false, nil }
+func (client *fakeFSIDClient) ClusterFSID() (string, error) { return client.liveFSID, nil }
 
 func TestEnsureClusterBootstrappedFreshOnOSTree(t *testing.T) {
 	tempDir := t.TempDir()

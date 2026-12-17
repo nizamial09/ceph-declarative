@@ -66,19 +66,27 @@ CGO is mandatory for every `go` command — `go-ceph/rados` links `librados`.
   then `bin/cephdecl status [--watch|-w] [--json] [--logs [--tail N] [--follow|-f]]`
 
 ## Repository Map
-- `cmd/cephdecl/` — CLI: `main.go` (dispatch: apply/status/version/hidden `__worker`), `apply.go`
-  (preflight + detach), `worker.go`, `pipeline.go` (shared 5-stage pipeline), `status.go`, `render.go`.
+- `cmd/cephdecl/` — CLI: `main.go` (dispatch: apply/status/plan/version/hidden `__worker`), `apply.go`
+  (preflight + detach), `flags.go` (shared flag parsing/target resolution), `worker.go`, `pipeline.go`
+  (shared 5-stage pipeline), `resources.go` (application provider registry wiring), `plan.go`
+  (read-only `plan` command), `status.go`, `render.go`.
 - `internal/manifest/` — multi-document YAML loader, typed models, routing by `kind`/`service_type`, FSID validation.
-- `internal/clients/` — `ClusterClient` (RADOS) and `CommandRunner` interfaces plus host implementations.
+- `internal/clients/` — `ClusterClient` (RADOS) and `CommandRunner` interfaces plus host implementations;
+  `clients/clientstest` holds the embeddable `FakeClusterClient` shared by `*_test.go` fakes.
+- `internal/cephstate/` — shared, stdlib-only, protocol-agnostic decoders + helpers for live Ceph state
+  (`orch host ls`/`orch ls`/`ceph status`): host online/schedulable, service-target capping, blocking-PG count.
 - `internal/bootstrap/` — idempotent `cephadm bootstrap`, OSTree detection, FSID guards.
-- `internal/orchestrator/` — batched HostSpec/ServiceSpec submission with bounded retry.
+- `internal/orchestrator/` — batched HostSpec/ServiceSpec submission with bounded retry; read-only `Plan`.
 - `internal/preconditions/` — service-agnostic readiness gate (OSD/PG/service counts).
+- `internal/discovery/` — unified read-only local-cluster discovery (data dir + run state) and connection resolution.
+- `internal/plan/` — protocol-agnostic plan model (`Item`/`Result`) shared by the core and resource providers.
 - `internal/ui/` — output boundary: `Reporter` over `log/slog` (text + json), the only package that writes to the terminal.
 - `internal/runstate/` — file-backed run state (flock, atomic `state.json`, `events.jsonl`, raw `bootstrap.log`); CGO-free.
 - `internal/resources/` — generic post-readiness logical-resource provisioning boundary: `Provider`
   interface + deterministic `Registry`. Protocol packages (RGW, CephFS, RBD, SMB, NVMe-oF) plug in as
   sub-packages; core stays agnostic. Distinct from OSD/storage-daemon deployment, which is native cephadm.
-- `examples/` — sample manifest. `bin/` — build output.
+- `examples/` — sample manifest + terraform. `test/e2e/` — build-tag-gated (`//go:build e2e`) end-to-end
+  suite driving a throwaway SSH VM through real cephadm/librados. `bin/` — build output.
 
 ## Architectural Invariants
 - Generic passthrough, no per-service branches: the parser routes any `service_type` uniformly;

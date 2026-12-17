@@ -47,9 +47,12 @@ func TestResourceRegistryWiresRGWProvider(t *testing.T) {
 		t.Fatalf("expected validation error referencing document 3, got %v", err)
 	}
 
-	// An unknown kind is still rejected (no provider claims it).
-	unknown := []manifest.RawResource{{Kind: "RGWBucket", DocIndex: 4}}
-	if err := registry.Validate(unknown, nil); err == nil {
-		t.Fatal("expected unknown kind RGWBucket to be rejected")
+	// An unknown kind — one no wired provider claims — is rejected in foreground, referencing
+	// the offending document. CephFSVolume is a genuinely unclaimed kind (no CephFS provider is
+	// wired yet), so this exercises the unknown-kind rejection rather than provider validation.
+	unknown := []manifest.RawResource{{Kind: "CephFSVolume", DocIndex: 4}}
+	err = registry.Validate(unknown, nil)
+	if err == nil || !strings.Contains(err.Error(), "document 4") {
+		t.Fatalf("expected unknown kind CephFSVolume to be rejected referencing document 4, got %v", err)
 	}
 }

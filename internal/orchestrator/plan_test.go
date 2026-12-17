@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nizamial09/ceph-declarative/internal/clients"
+	"github.com/nizamial09/ceph-declarative/internal/clients/clientstest"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 	"github.com/nizamial09/ceph-declarative/internal/plan"
 	"github.com/nizamial09/ceph-declarative/internal/resources"
@@ -14,8 +15,9 @@ import (
 )
 
 // planFakeClusterClient is a configurable read-only clients.ClusterClient for Plan tests. It
-// records every method invocation so a Day-0 plan can be asserted to make zero live calls.
+// records every live-query invocation so a Day-0 plan can be asserted to make zero live calls.
 type planFakeClusterClient struct {
+	clientstest.FakeClusterClient
 	fsid         string
 	fsidErr      error
 	hostsJSON    string
@@ -23,7 +25,6 @@ type planFakeClusterClient struct {
 	calls        int
 }
 
-func (c *planFakeClusterClient) Close() {}
 func (c *planFakeClusterClient) ClusterFSID() (string, error) {
 	c.calls++
 	return c.fsid, c.fsidErr
@@ -38,10 +39,6 @@ func (c *planFakeClusterClient) ListOrchestratorServices(string) ([]byte, error)
 	}
 	return []byte(c.servicesJSON), nil
 }
-func (c *planFakeClusterClient) ListOrchestratorDaemons(string) ([]byte, error) {
-	c.calls++
-	return []byte("[]"), nil
-}
 func (c *planFakeClusterClient) ListOrchestratorHosts() ([]byte, error) {
 	c.calls++
 	if c.hostsJSON == "" {
@@ -49,9 +46,6 @@ func (c *planFakeClusterClient) ListOrchestratorHosts() ([]byte, error) {
 	}
 	return []byte(c.hostsJSON), nil
 }
-func (c *planFakeClusterClient) ClusterStatusJSON() ([]byte, error)        { return []byte("{}"), nil }
-func (c *planFakeClusterClient) SetConfigKey(string, []byte) error         { return nil }
-func (c *planFakeClusterClient) GetConfigKey(string) ([]byte, bool, error) { return nil, false, nil }
 
 // stubProvider is a minimal resources.Provider recording the PlanEnv it received.
 type stubProvider struct {

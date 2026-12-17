@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nizamial09/ceph-declarative/internal/clients"
+	"github.com/nizamial09/ceph-declarative/internal/clients/clientstest"
 )
 
 // fakeClusterClient is a test double for clients.ClusterClient. ClusterStatusJSON can be
@@ -20,6 +21,7 @@ import (
 // free(): invalid pointer bug — these two unsynchronized accesses overlap and `go test
 // -race` fails. That is what makes the slow-query/teardown tests real regression guards.
 type fakeClusterClient struct {
+	clientstest.FakeClusterClient
 	mutex sync.Mutex
 
 	statusCalls  int
@@ -95,13 +97,6 @@ func (f *fakeClusterClient) closeCallCount() int {
 	defer f.mutex.Unlock()
 	return f.closeCalls
 }
-
-// Unused interface methods.
-func (f *fakeClusterClient) ClusterFSID() (string, error)                   { return "fsid", nil }
-func (f *fakeClusterClient) ApplyOrchestratorSpecs([]byte) (string, error)  { return "", nil }
-func (f *fakeClusterClient) ListOrchestratorDaemons(string) ([]byte, error) { return []byte("[]"), nil }
-func (f *fakeClusterClient) SetConfigKey(string, []byte) error              { return nil }
-func (f *fakeClusterClient) GetConfigKey(string) ([]byte, bool, error)      { return nil, false, nil }
 
 func TestLiveActorReturnsSummary(t *testing.T) {
 	fake := newFakeClusterClient()

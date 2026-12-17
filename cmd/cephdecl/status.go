@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nizamial09/ceph-declarative/internal/bootstrap"
+	"github.com/nizamial09/ceph-declarative/internal/cephstate"
 	"github.com/nizamial09/ceph-declarative/internal/clients"
 	"github.com/nizamial09/ceph-declarative/internal/discovery"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
@@ -413,20 +414,8 @@ func queryLive(client clients.ClusterClient) (*LiveSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	var status struct {
-		OSDMap struct {
-			NumOSDs   int `json:"num_osds"`
-			NumUpOSDs int `json:"num_up_osds"`
-			NumInOSDs int `json:"num_in_osds"`
-		} `json:"osdmap"`
-		PGMap struct {
-			PGsByState []struct {
-				StateName string `json:"state_name"`
-				Count     int    `json:"count"`
-			} `json:"pgs_by_state"`
-		} `json:"pgmap"`
-	}
-	if err := json.Unmarshal(statusRaw, &status); err != nil {
+	status, err := cephstate.DecodeStatus(statusRaw)
+	if err != nil {
 		return nil, err
 	}
 
@@ -435,21 +424,17 @@ func queryLive(client clients.ClusterClient) (*LiveSummary, error) {
 		OSDsUp:      status.OSDMap.NumUpOSDs,
 		OSDsIn:      status.OSDMap.NumInOSDs,
 		OSDsTotal:   status.OSDMap.NumOSDs,
-		BlockingPGs: countBlocking(status.PGMap.PGsByState),
+		BlockingPGs: status.BlockingPGs(),
 	}
 
 	if hostsRaw, err := client.ListOrchestratorHosts(); err == nil {
-		var hosts []struct {
-			Status string   `json:"status"`
-			Labels []string `json:"labels"`
-		}
-		if json.Unmarshal(hostsRaw, &hosts) == nil {
+		if hosts, err := cephstate.DecodeHosts(hostsRaw); err == nil {
 			summary.HostsTotal = len(hosts)
 			for _, host := range hosts {
-				if hostOnline(host.Status) {
+				if host.Online() {
 					summary.HostsOnline++
 				}
-				if hostSchedulable(host.Status, host.Labels) {
+				if host.Schedulable() {
 					summary.SchedulableHosts++
 				}
 			}
@@ -457,14 +442,7 @@ func queryLive(client clients.ClusterClient) (*LiveSummary, error) {
 	}
 
 	if servicesRaw, err := client.ListOrchestratorServices(""); err == nil {
-		var services []struct {
-			ServiceName string `json:"service_name"`
-			Status      struct {
-				Running int `json:"running"`
-				Size    int `json:"size"`
-			} `json:"status"`
-		}
-		if json.Unmarshal(servicesRaw, &services) == nil {
+		if services, err := cephstate.DecodeServices(servicesRaw); err == nil {
 			for _, svc := range services {
 				summary.Services = append(summary.Services, liveServiceEntry{
 					Name: svc.ServiceName, Running: svc.Status.Running, Size: svc.Status.Size,
@@ -473,57 +451,6 @@ func queryLive(client clients.ClusterClient) (*LiveSummary, error) {
 		}
 	}
 	return summary, nil
-}
-
-func hostOnline(status string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(status))
-	return normalized == "" || normalized == "online"
-}
-
-func hostSchedulable(status string, labels []string) bool {
-	if !hostOnline(status) {
-		return false
-	}
-	for _, label := range labels {
-		if label == "_no_schedule" {
-			return false
-		}
-	}
-	return true
-}
-
-var blockingPGTokens = map[string]bool{
-	"creating": true, "peering": true, "down": true, "incomplete": true, "unknown": true,
-}
-
-func countBlocking(states []struct {
-	StateName string `json:"state_name"`
-	Count     int    `json:"count"`
-}) int {
-	total := 0
-	for _, entry := range states {
-		for _, token := range splitPlus(entry.StateName) {
-			if blockingPGTokens[token] {
-				total += entry.Count
-				break
-			}
-		}
-	}
-	return total
-}
-
-func splitPlus(s string) []string {
-	var out []string
-	current := ""
-	for _, r := range s {
-		if r == '+' {
-			out = append(out, current)
-			current = ""
-			continue
-		}
-		current += string(r)
-	}
-	return append(out, current)
 }
 
 // --- logs ---

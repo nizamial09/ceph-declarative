@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nizamial09/ceph-declarative/internal/bootstrap"
+	"github.com/nizamial09/ceph-declarative/internal/cephstate"
 	"github.com/nizamial09/ceph-declarative/internal/clients"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 	"github.com/nizamial09/ceph-declarative/internal/orchestrator"
@@ -169,19 +170,12 @@ func applyStageSummary(hosts, services int) string {
 	switch {
 	case hosts > 0 && services > 0:
 		return fmt.Sprintf("%d %s and %d service %s applied",
-			hosts, plural("host", hosts), services, plural("spec", services))
+			hosts, cephstate.Plural("host", hosts), services, cephstate.Plural("spec", services))
 	case hosts > 0:
-		return fmt.Sprintf("%d %s applied", hosts, plural("host", hosts))
+		return fmt.Sprintf("%d %s applied", hosts, cephstate.Plural("host", hosts))
 	default:
-		return fmt.Sprintf("%d service %s applied", services, plural("spec", services))
+		return fmt.Sprintf("%d service %s applied", services, cephstate.Plural("spec", services))
 	}
-}
-
-func plural(word string, count int) string {
-	if count == 1 {
-		return word
-	}
-	return word + "s"
 }
 
 func resolveMinimumOSDs(flagValue int, parsedManifest *manifest.ParsedManifest) int {

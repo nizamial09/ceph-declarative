@@ -20,7 +20,6 @@ type documentHeader struct {
 	ServiceType string `yaml:"service_type"`
 	ServiceID   string `yaml:"service_id"`
 	Hostname    string `yaml:"hostname"`
-	ClusterFSID string `yaml:"cluster_fsid"`
 	Placement   struct {
 		Count int `yaml:"count"`
 	} `yaml:"placement"`

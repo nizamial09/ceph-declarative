@@ -188,13 +188,6 @@ func (bootstrapper *Bootstrapper) discoverLocalMonitorFSIDs() ([]string, error) 
 	return DiscoverLocalClusterFSIDsIn(dataDir)
 }
 
-// DiscoverLocalClusterFSIDs returns the FSIDs of Ceph clusters present under the standard host data
-// directory. It is the source of truth for selecting a Day-2 target when no ClusterSpec, --fsid, or
-// ClusterRef pins one. A missing data directory yields an empty slice.
-func DiscoverLocalClusterFSIDs() ([]string, error) {
-	return DiscoverLocalClusterFSIDsIn(defaultCephDataDir)
-}
-
 // DiscoverLocalClusterFSIDsIn returns the FSIDs of UUID-named, non-empty cluster directories under
 // dataDir, delegating to the shared read-only discovery helper so all cluster-existence checks use
 // one implementation. Exposed with an explicit directory so it is unit-testable.

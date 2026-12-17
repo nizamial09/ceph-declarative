@@ -41,7 +41,7 @@ RPMBUILD_DIR := $(DIST_DIR)/rpmbuild
 SPEC_SRC     := packaging/$(BINARY_NAME).spec
 SPEC_OUT     := $(RPMBUILD_DIR)/SPECS/$(BINARY_NAME).spec
 
-.PHONY: build test test-e2e clean dist srpm rpm rpmprep
+.PHONY: build test test-race cover vet test-e2e clean dist srpm rpm rpmprep
 
 build:
 	CGO_ENABLED=1 go build -trimpath \
@@ -50,6 +50,18 @@ build:
 
 test:
 	CGO_ENABLED=1 go test -v ./...
+
+# vet: static analysis across all packages (CGO on for the librados-linked packages).
+vet:
+	CGO_ENABLED=1 go vet ./...
+
+# test-race: run the concurrency-sensitive packages under the race detector.
+test-race:
+	CGO_ENABLED=1 go test -race ./internal/runstate ./internal/ui ./internal/clients ./cmd/$(BINARY_NAME)
+
+# cover: run the full suite and report total statement coverage.
+cover:
+	CGO_ENABLED=1 go test -cover ./...
 
 # test-e2e: run the destructive end-to-end suite against a throwaway SSH-accessible VM. Gated by the
 # `e2e` build tag so it never runs under `make test`. Requires E2E_HOST and E2E_ALLOW_DESTRUCTIVE=1

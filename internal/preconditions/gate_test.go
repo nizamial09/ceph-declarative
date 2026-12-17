@@ -7,12 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nizamial09/ceph-declarative/internal/clients/clientstest"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 )
 
 // fakeReadinessClient serves canned orch/status JSON. Each response is a function so tests
-// can transition the cluster between polls. Unused ClusterClient methods return zero values.
+// can transition the cluster between polls. All other ClusterClient methods use the embedded
+// fake's benign defaults.
 type fakeReadinessClient struct {
+	clientstest.FakeClusterClient
 	hostsFn    func() []byte
 	servicesFn func() []byte
 	statusFn   func() []byte
@@ -23,15 +26,6 @@ func (f *fakeReadinessClient) ListOrchestratorServices(string) ([]byte, error) {
 	return f.servicesFn(), nil
 }
 func (f *fakeReadinessClient) ClusterStatusJSON() ([]byte, error) { return f.statusFn(), nil }
-
-func (f *fakeReadinessClient) Close()                                        {}
-func (f *fakeReadinessClient) ClusterFSID() (string, error)                  { return "", nil }
-func (f *fakeReadinessClient) ApplyOrchestratorSpecs([]byte) (string, error) { return "", nil }
-func (f *fakeReadinessClient) ListOrchestratorDaemons(string) ([]byte, error) {
-	return []byte("[]"), nil
-}
-func (f *fakeReadinessClient) SetConfigKey(string, []byte) error         { return nil }
-func (f *fakeReadinessClient) GetConfigKey(string) ([]byte, bool, error) { return nil, false, nil }
 
 func constBytes(s string) func() []byte { return func() []byte { return []byte(s) } }
 

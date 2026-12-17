@@ -2,11 +2,11 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/nizamial09/ceph-declarative/internal/bootstrap"
+	"github.com/nizamial09/ceph-declarative/internal/cephstate"
 	"github.com/nizamial09/ceph-declarative/internal/clients"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 	"github.com/nizamial09/ceph-declarative/internal/plan"
@@ -208,10 +208,8 @@ func listLiveHosts(clusterClient clients.ClusterClient) (map[string]bool, error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list cluster hosts: %w", err)
 	}
-	var hosts []struct {
-		Hostname string `json:"hostname"`
-	}
-	if err := json.Unmarshal(raw, &hosts); err != nil {
+	hosts, err := cephstate.DecodeHosts(raw)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse cluster host list: %w", err)
 	}
 	set := make(map[string]bool, len(hosts))
@@ -228,10 +226,8 @@ func listLiveServices(clusterClient clients.ClusterClient) (map[string]bool, err
 	if err != nil {
 		return nil, fmt.Errorf("failed to list cluster services: %w", err)
 	}
-	var services []struct {
-		ServiceName string `json:"service_name"`
-	}
-	if err := json.Unmarshal(raw, &services); err != nil {
+	services, err := cephstate.DecodeServices(raw)
+	if err != nil {
 		return nil, fmt.Errorf("failed to parse cluster service list: %w", err)
 	}
 	set := make(map[string]bool, len(services))

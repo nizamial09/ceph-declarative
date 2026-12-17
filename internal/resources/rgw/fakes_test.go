@@ -11,12 +11,16 @@ import (
 
 	"github.com/ceph/go-ceph/rgw/admin"
 
+	"github.com/nizamial09/ceph-declarative/internal/clients/clientstest"
 	"github.com/nizamial09/ceph-declarative/internal/ui"
 )
 
 // fakeCommander is a configurable clusterCommander for provider tests. Behavior is supplied
-// via function fields; unset fields return benign empty results.
+// via function fields; unset fields return benign empty results. The embedded fake supplies
+// the remaining clients.ClusterClient methods the RGW provider does not use but that are
+// required so a fakeCommander can be assigned to resources.Env.ClusterClient.
 type fakeCommander struct {
+	clientstest.FakeClusterClient
 	monFunc      func(command map[string]any) ([]byte, error)
 	mgrFunc      func(command map[string]any) ([]byte, error)
 	daemonsJSON  []byte
@@ -62,29 +66,12 @@ func (f *fakeCommander) ListOrchestratorServices(string) ([]byte, error) {
 	return f.servicesJSON, f.servicesErr
 }
 
-// The remaining clients.ClusterClient methods are unused by the RGW provider but required so a
-// fakeCommander can be assigned to resources.Env.ClusterClient and then type-asserted to the
-// narrow clusterCommander interface.
-func (f *fakeCommander) Close()                                        {}
-func (f *fakeCommander) ClusterFSID() (string, error)                  { return "", nil }
-func (f *fakeCommander) ApplyOrchestratorSpecs([]byte) (string, error) { return "", nil }
-func (f *fakeCommander) ClusterStatusJSON() ([]byte, error)            { return []byte("{}"), nil }
-func (f *fakeCommander) SetConfigKey(string, []byte) error             { return nil }
-func (f *fakeCommander) GetConfigKey(string) ([]byte, bool, error)     { return nil, false, nil }
-
-// plainClusterClient implements clients.ClusterClient WITHOUT the raw command passthroughs, to
-// exercise the provider's "requires raw mgr/mon commands" guard.
-type plainClusterClient struct{}
-
-func (plainClusterClient) Close()                                          {}
-func (plainClusterClient) ClusterFSID() (string, error)                    { return "", nil }
-func (plainClusterClient) ApplyOrchestratorSpecs([]byte) (string, error)   { return "", nil }
-func (plainClusterClient) ListOrchestratorServices(string) ([]byte, error) { return []byte("[]"), nil }
-func (plainClusterClient) ListOrchestratorDaemons(string) ([]byte, error)  { return []byte("[]"), nil }
-func (plainClusterClient) ListOrchestratorHosts() ([]byte, error)          { return []byte("[]"), nil }
-func (plainClusterClient) ClusterStatusJSON() ([]byte, error)              { return []byte("{}"), nil }
-func (plainClusterClient) SetConfigKey(string, []byte) error               { return nil }
-func (plainClusterClient) GetConfigKey(string) ([]byte, bool, error)       { return nil, false, nil }
+// plainClusterClient implements clients.ClusterClient (via the embedded fake) WITHOUT the raw
+// MonCommandJSON/MgrCommandJSON passthroughs, so a type assertion to clusterCommander fails,
+// exercising the provider's "requires raw mgr/mon commands" guard.
+type plainClusterClient struct {
+	clientstest.FakeClusterClient
+}
 
 // fakeRunner is a configurable clients.CommandRunner. Only RunCephTool is used by the provider.
 type fakeRunner struct {
@@ -325,7 +312,6 @@ func (r *recordingReporter) Stage(_, startMsg string) ui.StageHandle {
 	return recordingStage{reporter: r}
 }
 func (r *recordingReporter) Event(msg string, attrs ...slog.Attr) { r.record(msg, attrs) }
-func (r *recordingReporter) Warn(msg string, attrs ...slog.Attr)  { r.record(msg, attrs) }
 func (r *recordingReporter) Progress(_, msg string, attrs ...slog.Attr) {
 	r.record(msg, attrs)
 }

@@ -47,7 +47,7 @@ func TestReporterLevelFiltering(t *testing.T) {
 	if buf.Len() != 0 {
 		t.Fatalf("info should be filtered at warn level, got %q", buf.String())
 	}
-	rep.Warn("loud warning")
+	rep.WarnThrottled("warn-key", "loud warning")
 	if !strings.Contains(buf.String(), "loud warning") {
 		t.Fatalf("warn should pass warn-level filter, got %q", buf.String())
 	}
