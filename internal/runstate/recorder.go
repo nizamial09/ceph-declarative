@@ -54,7 +54,7 @@ func (r *Recorder) Stage(name, startMsg string) ui.StageHandle {
 		now := time.Now().UTC()
 		stage.Status = StageRunning
 		stage.StartedAt = &now
-		stage.Summary = startMsg
+		stage.Summary = scrubMessage(startMsg)
 	}
 	r.persistLocked()
 	r.appendLocked(Event{Level: "info", Stage: name, Message: startMsg})
@@ -119,7 +119,7 @@ func (r *Recorder) SkipStage(name, summary string) {
 	if stage := r.state.Stage(name); stage != nil && (stage.Status == StagePending || stage.Status == StageSkipped) {
 		stage.Status = StageSkipped
 		if summary != "" {
-			stage.Summary = summary
+			stage.Summary = scrubMessage(summary)
 		}
 	}
 	r.persistLocked()
@@ -133,7 +133,7 @@ func (r *Recorder) Finish(status RunStatus, err error) {
 
 	r.state.Status = status
 	if err != nil {
-		r.state.Error = err.Error()
+		r.state.Error = scrubErrorMessage(err)
 		for i := range r.state.Stages {
 			if r.state.Stages[i].Status == StageRunning {
 				r.state.Stages[i].Status = StageFailed
@@ -153,7 +153,7 @@ func (r *Recorder) Finish(status RunStatus, err error) {
 
 func (r *Recorder) updateSummaryLocked(msg string) {
 	if stage := r.state.Stage(r.current); stage != nil {
-		stage.Summary = msg
+		stage.Summary = scrubMessage(msg)
 		if stage.StartedAt != nil {
 			stage.ElapsedMS = time.Since(*stage.StartedAt).Milliseconds()
 		}
@@ -166,7 +166,12 @@ func (r *Recorder) persistLocked() {
 	_ = r.state.Write(r.layout.StatePath())
 }
 
+// appendLocked scrubs the event's message and string-valued attributes, then writes it to the
+// event feed. Centralizing the scrub here guarantees every reporter path (Stage/Event/Warn/
+// Progress/WarnThrottled/Done/Fail/Finish) persists only redacted, ANSI-free text.
 func (r *Recorder) appendLocked(event Event) {
+	event.Message = scrubMessage(event.Message)
+	event.Attrs = scrubAttrs(event.Attrs)
 	_ = appendEvent(r.layout.EventsPath(), event)
 }
 
@@ -180,7 +185,7 @@ func (s *recorderStage) Done(msg string, attrs ...slog.Attr) {
 	s.recorder.mu.Lock()
 	if stage := s.recorder.state.Stage(s.name); stage != nil {
 		stage.Status = StageDone
-		stage.Summary = msg
+		stage.Summary = scrubMessage(msg)
 		if stage.StartedAt != nil {
 			stage.ElapsedMS = time.Since(*stage.StartedAt).Milliseconds()
 		}
@@ -195,16 +200,46 @@ func (s *recorderStage) Fail(err error) {
 	s.recorder.mu.Lock()
 	if stage := s.recorder.state.Stage(s.name); stage != nil {
 		stage.Status = StageFailed
-		stage.Summary = err.Error()
+		stage.Summary = scrubErrorMessage(err)
 		if stage.StartedAt != nil {
 			stage.ElapsedMS = time.Since(*stage.StartedAt).Milliseconds()
 		}
 	}
-	s.recorder.state.Error = err.Error()
+	s.recorder.state.Error = scrubErrorMessage(err)
 	s.recorder.persistLocked()
 	s.recorder.appendLocked(Event{Level: "error", Stage: s.name, Message: err.Error()})
 	s.recorder.mu.Unlock()
 	s.inner.Fail(err)
+}
+
+// scrubMessage strips terminal control bytes and redacts credential-looking values from any
+// text before it is persisted to state.json or events.jsonl.
+func scrubMessage(text string) string {
+	return scrubSecrets(stripANSI(text))
+}
+
+// scrubErrorMessage renders err as a scrubbed string ("" for a nil error).
+func scrubErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	return scrubMessage(err.Error())
+}
+
+// scrubAttrs redacts event attributes in place: an attribute whose KEY names a credential (e.g.
+// "dashboard_password", "secret_key") has its value fully redacted regardless of type, and any
+// string value is additionally scrubbed for embedded secrets.
+func scrubAttrs(attrs map[string]any) map[string]any {
+	for key, value := range attrs {
+		if secretKeyName(key) {
+			attrs[key] = redaction
+			continue
+		}
+		if text, ok := value.(string); ok {
+			attrs[key] = scrubMessage(text)
+		}
+	}
+	return attrs
 }
 
 func attrsToMap(attrs []slog.Attr) map[string]any {

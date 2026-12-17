@@ -20,7 +20,7 @@ ExclusiveArch:  x86_64 aarch64 ppc64le s390x
 
 # gcc + librados-devel are needed for the cgo rados binding.
 BuildRequires:  gcc
-BuildRequires:  golang >= 1.22
+BuildRequires:  golang >= 1.26
 BuildRequires:  librados-devel
 BuildRequires:  systemd-rpm-macros
 

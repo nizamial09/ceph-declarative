@@ -292,7 +292,7 @@ func (st *parseState) routeDocumentNode(documentNode *yaml.Node, display string,
 			return fmt.Errorf("%s: multiple ClusterSpec documents found (first declared at %s); only one is allowed", label, st.clusterSpecSource)
 		}
 		var clusterSpec ClusterSpec
-		if err := documentNode.Decode(&clusterSpec); err != nil {
+		if err := strictDecode(documentNode, &clusterSpec); err != nil {
 			return fmt.Errorf("%s: invalid ClusterSpec: %w", label, err)
 		}
 		if strings.TrimSpace(clusterSpec.Spec.FSID) == "" {

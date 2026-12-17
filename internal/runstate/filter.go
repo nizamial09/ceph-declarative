@@ -18,15 +18,33 @@ var ansiPattern = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]|\x1b\\][^\x07\x
 // and group 3 (the value, dropped) is replaced with the redaction marker.
 var secretPattern = regexp.MustCompile(`(?i)([\w.-]*(?:secret[_-]?key|access[_-]?key|api[_-]?key|password|passwd|secret|token|credential))(\s*[:=]\s*)(\S+)`)
 
+// secretFlagPattern matches a credential-bearing CLI flag followed by a space-separated value
+// (e.g. "--initial-dashboard-password hunter2", "--registry-password s3cr3t",
+// "--ssh-private-key /path", "--access-key AKIA...", "--secret-key ...") — the argv form that
+// the key[:=]value secretPattern below does not catch. Group 1 keeps the flag (and its trailing
+// space), group 2 (the value) is replaced with the redaction marker.
+var secretFlagPattern = regexp.MustCompile(`(?i)(--[\w-]*(?:secret[_-]?key|access[_-]?key|api[_-]?key|private[_-]?key|password|passwd|secret|token|credential)\s+)(\S+)`)
+
+// secretKeyNamePattern matches a structured field/attribute name that denotes a credential, so its
+// value can be redacted outright (the secret is in the key name, not detectable from the value).
+var secretKeyNamePattern = regexp.MustCompile(`(?i)(secret[_-]?key|access[_-]?key|api[_-]?key|private[_-]?key|password|passwd|secret|token|credential)`)
+
 const redaction = "***REDACTED***"
+
+// secretKeyName reports whether a structured attribute key names a credential.
+func secretKeyName(key string) bool {
+	return secretKeyNamePattern.MatchString(key)
+}
 
 // stripANSI removes ANSI escape sequences from s.
 func stripANSI(s string) string {
 	return ansiPattern.ReplaceAllString(s, "")
 }
 
-// scrubSecrets redacts credential-looking values in s.
+// scrubSecrets redacts credential-looking values in s, covering both the "--flag value" argv
+// form and the "key=value" / "key: value" form.
 func scrubSecrets(s string) string {
+	s = secretFlagPattern.ReplaceAllString(s, "${1}"+redaction)
 	return secretPattern.ReplaceAllString(s, "${1}${2}"+redaction)
 }
 

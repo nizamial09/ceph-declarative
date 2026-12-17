@@ -57,6 +57,11 @@ func EnsureRoot(root string) error {
 		}
 		return fmt.Errorf("failed to create state dir %q: %w", root, err)
 	}
+	// MkdirAll does not tighten perms on a pre-existing root; enforce 0700 so an
+	// overly-permissive state root (holding secrets-adjacent run state) is restricted.
+	if err := os.Chmod(root, dirPerm); err != nil {
+		return fmt.Errorf("failed to set state dir permissions on %q: %w", root, err)
+	}
 	return nil
 }
 

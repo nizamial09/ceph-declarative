@@ -39,16 +39,25 @@ resource "terraform_data" "install_cephdecl" {
     private_key = file(pathexpand(var.ssh_private_key_path))
   }
 
+  # Upload into the SSH user's home (owner-only), not world-writable /tmp, to avoid a
+  # cross-user symlink/TOCTOU swap of the uploaded binary.
   provisioner "file" {
     source      = var.cephdecl_binary_path
-    destination = "/tmp/cephdecl"
+    destination = "cephdecl.upload"
   }
 
+  # Install from a race-safe, private mktemp directory and clean up unconditionally via trap.
   provisioner "remote-exec" {
     inline = [
-      "${local.sudo}install -m 0755 /tmp/cephdecl /usr/local/bin/cephdecl",
-      "rm -f /tmp/cephdecl",
-      "cephdecl version",
+      <<-EOT
+        set -eu
+        stage="$(mktemp -d)"
+        chmod 700 "$stage"
+        trap 'rm -rf "$stage" "$HOME/cephdecl.upload"' EXIT
+        mv "$HOME/cephdecl.upload" "$stage/cephdecl"
+        ${local.sudo}install -m 0755 "$stage/cephdecl" /usr/local/bin/cephdecl
+        cephdecl version
+      EOT
     ]
   }
 }
@@ -72,32 +81,43 @@ resource "terraform_data" "cephdecl_deploy" {
     private_key = file(pathexpand(var.ssh_private_key_path))
   }
 
-  # 1. Prepare a clean, user-writable staging directory for the `file` upload below.
+  # 1. Prepare a private (0700), owner-only staging directory in the SSH user's home for the
+  #    `file` upload below — not world-writable /tmp, so no other local user can pre-plant it.
   provisioner "remote-exec" {
     inline = [
-      "rm -rf /tmp/cephdecl-manifests",
-      "mkdir -p /tmp/cephdecl-manifests",
+      <<-EOT
+        set -eu
+        rm -rf "$HOME/cephdecl-manifests.upload"
+        mkdir -m 700 -p "$HOME/cephdecl-manifests.upload"
+      EOT
     ]
   }
 
   # 2. Upload the local manifest directory's contents into the staging directory.
   provisioner "file" {
     source      = "${local.manifest_root}/"
-    destination = "/tmp/cephdecl-manifests"
+    destination = "cephdecl-manifests.upload"
   }
 
-  # 3. Install the staged manifests into their final location, clean up staging, then apply and
-  #    watch. `apply` detaches a background worker and returns; `status --watch` blocks on the run
-  #    and exits 0 on success / 1 on failure, so Terraform fails loudly if the cluster does not
-  #    converge.
+  # 3. Copy the staged manifests into their final location from a race-safe mktemp directory, then
+  #    apply and watch. Everything is cleaned up unconditionally via trap. `apply` detaches a
+  #    background worker and returns; `status --watch` blocks on the run and exits 0 on success /
+  #    1 on failure, so Terraform fails loudly if the cluster does not converge. All shell variable
+  #    interpolations are quoted.
   provisioner "remote-exec" {
     inline = [
-      "${local.sudo}rm -rf ${var.remote_manifest_dir}",
-      "${local.sudo}mkdir -p ${var.remote_manifest_dir}",
-      "${local.sudo}cp -a /tmp/cephdecl-manifests/. ${var.remote_manifest_dir}/",
-      "rm -rf /tmp/cephdecl-manifests",
-      "${local.sudo}cephdecl apply -f ${var.remote_manifest_dir}${local.fsid_flag}",
-      "${local.sudo}cephdecl status --watch${local.fsid_flag}",
+      <<-EOT
+        set -eu
+        stage="$(mktemp -d)"
+        chmod 700 "$stage"
+        trap 'rm -rf "$stage" "$HOME/cephdecl-manifests.upload"' EXIT
+        cp -a "$HOME/cephdecl-manifests.upload/." "$stage/"
+        ${local.sudo}rm -rf "${var.remote_manifest_dir}"
+        ${local.sudo}mkdir -p "${var.remote_manifest_dir}"
+        ${local.sudo}cp -a "$stage/." "${var.remote_manifest_dir}/"
+        ${local.sudo}cephdecl apply -f "${var.remote_manifest_dir}"${local.fsid_flag}
+        ${local.sudo}cephdecl status --watch${local.fsid_flag}
+      EOT
     ]
   }
 }

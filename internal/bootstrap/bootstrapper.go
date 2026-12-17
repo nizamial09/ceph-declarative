@@ -72,21 +72,26 @@ func (bootstrapper *Bootstrapper) EnsureClusterBootstrapped(
 
 	targetFSID := parsedManifest.TargetFSID
 
-	// Guard against accidentally bootstrapping or applying against a host running a different cluster.
-	for _, existingFSID := range existingFSIDs {
-		if targetFSID != "" && existingFSID != targetFSID {
-			return nil, fmt.Errorf(
-				"host already runs a different Ceph cluster (found FSID %q, manifest targets %q)",
-				existingFSID,
-				targetFSID,
-			)
+	// Guard against accidentally bootstrapping or applying against a host running a different
+	// cluster. A host may run more than one cluster, so scan all existing FSIDs for an exact match
+	// to the target first (idempotent: our cluster is already bootstrapped here), and only report a
+	// conflict when none of them match.
+	if len(existingFSIDs) > 0 {
+		if targetFSID == "" {
+			// No explicit target: adopt the single local cluster (multi-cluster disambiguation
+			// happens earlier during FSID resolution).
+			return &BootstrapResult{AlreadyBootstrapped: true, FSID: existingFSIDs[0]}, nil
 		}
-		if targetFSID == "" || existingFSID == targetFSID {
-			return &BootstrapResult{
-				AlreadyBootstrapped: true,
-				FSID:                existingFSID,
-			}, nil
+		for _, existingFSID := range existingFSIDs {
+			if existingFSID == targetFSID {
+				return &BootstrapResult{AlreadyBootstrapped: true, FSID: existingFSID}, nil
+			}
 		}
+		return nil, fmt.Errorf(
+			"host already runs a different Ceph cluster (found FSID(s) %s, manifest targets %q)",
+			strings.Join(existingFSIDs, ", "),
+			targetFSID,
+		)
 	}
 
 	// No local monitor found; ClusterSpec is required to bootstrap a new cluster.

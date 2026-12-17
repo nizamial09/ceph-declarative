@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -24,7 +26,11 @@ func NewHostCommandRunner() *HostCommandRunner {
 // RunHostCommand executes a host binary and returns only stdout.
 // On failure, stderr is attached to the returned error for diagnostics.
 func (runner *HostCommandRunner) RunHostCommand(ctx context.Context, binaryName string, args ...string) ([]byte, error) {
-	command := exec.CommandContext(ctx, binaryName, args...)
+	resolvedBinary, err := resolveExecutable(binaryName)
+	if err != nil {
+		return nil, err
+	}
+	command := exec.CommandContext(ctx, resolvedBinary, args...)
 
 	var stdoutBuffer bytes.Buffer
 	var stderrBuffer bytes.Buffer
@@ -54,7 +60,11 @@ func (runner *HostCommandRunner) RunHostCommandStreaming(ctx context.Context, st
 		stderr = io.Discard
 	}
 
-	command := exec.CommandContext(ctx, binaryName, args...)
+	resolvedBinary, err := resolveExecutable(binaryName)
+	if err != nil {
+		return err
+	}
+	command := exec.CommandContext(ctx, resolvedBinary, args...)
 	command.Stdout = stdout
 	command.Stderr = stderr
 
@@ -84,9 +94,90 @@ func (runner *HostCommandRunner) RunCephTool(ctx context.Context, toolName strin
 	return runner.RunHostCommand(ctx, cephadmBinary, shellArgs...)
 }
 
+const redactionMarker = "[REDACTED]"
+
+// sensitiveCommandFlags are CLI flags whose value is a secret and must never appear in a logged
+// or persisted command string. Both "--flag value" and "--flag=value" forms are redacted.
+var sensitiveCommandFlags = map[string]bool{
+	"--initial-dashboard-password": true,
+	"--dashboard-password":         true,
+	"--registry-password":          true,
+	"--ssh-private-key":            true,
+	"--access-key":                 true,
+	"--secret-key":                 true,
+}
+
+// formatCommandForLog renders a command for inclusion in an error/log string, replacing the value
+// of any sensitive flag with [REDACTED] before the string is ever constructed, so secrets passed
+// on the argv (e.g. cephadm's --initial-dashboard-password) cannot leak into errors, state.json,
+// events.jsonl, or status output.
 func formatCommandForLog(binaryName string, args []string) string {
 	if len(args) == 0 {
 		return binaryName
 	}
-	return binaryName + " " + strings.Join(args, " ")
+	redacted := make([]string, len(args))
+	redactNextValue := false
+	for index, arg := range args {
+		if redactNextValue {
+			redacted[index] = redactionMarker
+			redactNextValue = false
+			continue
+		}
+		if equalsIndex := strings.IndexByte(arg, '='); equalsIndex >= 0 && sensitiveCommandFlags[arg[:equalsIndex]] {
+			redacted[index] = arg[:equalsIndex+1] + redactionMarker
+			continue
+		}
+		redacted[index] = arg
+		if sensitiveCommandFlags[arg] {
+			redactNextValue = true
+		}
+	}
+	return binaryName + " " + strings.Join(redacted, " ")
+}
+
+// trustedCephadmDirs are the only directories cephadm is resolved from, so a writable/attacker
+// PATH entry cannot redirect the root-run bootstrap to a malicious binary. Overridable in tests.
+var trustedCephadmDirs = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+
+// cephadmFileExists reports whether path is an existing regular file; a seam for offline tests.
+var cephadmFileExists = func(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// resolveExecutable resolves the binary to run. A name containing a path separator is trusted as
+// given (callers that pre-resolved an absolute path, and shells like /bin/sh in tests). The bare
+// name "cephadm" is resolved from trustedCephadmDirs only — never the ambient PATH. Any other bare
+// name is passed through unchanged (e.g. tools already resolved via exec.LookPath in RunCephTool).
+func resolveExecutable(binaryName string) (string, error) {
+	if strings.ContainsRune(binaryName, filepath.Separator) {
+		return binaryName, nil
+	}
+	if binaryName == "cephadm" {
+		return ResolveCephadmBinary(binaryName)
+	}
+	return binaryName, nil
+}
+
+// ResolveCephadmBinary returns the absolute path to cephadm from a trusted system directory, or a
+// clear error listing the searched locations when it is not found. An explicit path (containing a
+// separator) is trusted and only checked for existence.
+func ResolveCephadmBinary(configured string) (string, error) {
+	if strings.ContainsRune(configured, filepath.Separator) {
+		if cephadmFileExists(configured) {
+			return configured, nil
+		}
+		return "", fmt.Errorf("cephadm binary %q not found", configured)
+	}
+	name := configured
+	if name == "" {
+		name = "cephadm"
+	}
+	for _, dir := range trustedCephadmDirs {
+		candidate := filepath.Join(dir, name)
+		if cephadmFileExists(candidate) {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("cephadm not found in any trusted path (%s)", strings.Join(trustedCephadmDirs, ", "))
 }
