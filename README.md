@@ -235,7 +235,13 @@ spec:
 If no `ClusterSpec`, `--fsid`, or `ClusterRef` is given and exactly one Ceph cluster exists on the
 host, its FSID is auto-detected; with zero or several, `cephdecl` asks you to specify one.
 
-Check on the run (defaults to the most recent FSID):
+Detection is by read-only filesystem inspection (never a `cephadm` call), so it recognises clusters
+bootstrapped **outside** `cephdecl` too — by `cephadm bootstrap`, `cephadm-ansible`, and the like.
+`cephdecl` finds them under `/var/lib/ceph/<fsid>` and `/etc/ceph/ceph.conf`, and resolves the config
+and keyring automatically (use `--config` / `--keyring` to override). `apply`, `plan`, and `status`
+all behave identically on such a cluster.
+
+Check on the run (defaults to the one local cluster; `--fsid` disambiguates several):
 
 ```sh
 cephdecl status                       # one-shot summary

@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nizamial09/ceph-declarative/internal/bootstrap"
 	"github.com/nizamial09/ceph-declarative/internal/clients"
+	"github.com/nizamial09/ceph-declarative/internal/discovery"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 	"github.com/nizamial09/ceph-declarative/internal/runstate"
 	"golang.org/x/term"
@@ -48,13 +50,13 @@ func runStatus(args []string) error {
 	case *logs:
 		return showLogs(layout, *tail, *follow)
 	case *servicesList:
-		return showServices(layout)
+		return showServices(layout, *stateDir)
 	case *watch:
-		return watchStatus(layout, *eventsN, *verbose)
+		return watchStatus(layout, *stateDir, *eventsN, *verbose)
 	case *asJSON:
-		return printJSONStatus(layout, *eventsN)
+		return printJSONStatus(layout, *stateDir, *eventsN)
 	default:
-		snapshot, err := runstate.LoadSnapshot(layout, *eventsN)
+		snapshot, err := loadStatusSnapshot(layout, *stateDir, *eventsN)
 		if err != nil {
 			return err
 		}
@@ -99,8 +101,8 @@ func columnsFromEnv() (int, bool) {
 }
 
 // showServices prints the full aligned services table for `cephdecl status --services`.
-func showServices(layout *runstate.Layout) error {
-	snapshot, err := runstate.LoadSnapshot(layout, 0)
+func showServices(layout *runstate.Layout, stateDir string) error {
+	snapshot, err := loadStatusSnapshot(layout, stateDir, 0)
 	if err != nil {
 		return err
 	}
@@ -109,8 +111,28 @@ func showServices(layout *runstate.Layout) error {
 	return nil
 }
 
-// resolveTarget picks the run directory: explicit --fsid wins, then -f manifest, then
-// the latest pointer.
+// discoverClustersForStatus is the unified discovery seam used by status for default-target
+// resolution and external-cluster synthesis; overridable in tests.
+var discoverClustersForStatus = func(stateDir string) ([]discovery.DiscoveredCluster, error) {
+	return discovery.Discover(discovery.Options{StateDir: stateDir})
+}
+
+// verifyExternalClusterReachable connects read-only and verifies the live FSID of an externally
+// bootstrapped cluster that has no cephdecl run state yet; overridable in tests so status stays
+// offline-testable.
+var verifyExternalClusterReachable = func(fsid, configPath, keyringPath string) error {
+	client, err := clients.NewRADOSClusterClientWithTimeout(configPath, keyringPath, "admin", liveProbeTimeout)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	_, err = bootstrap.VerifyLiveClusterFSID(client, fsid)
+	return err
+}
+
+// resolveTarget picks the run directory: explicit --fsid wins, then -f manifest, then unified
+// discovery (a single local cluster — cephdecl-managed or external — is selected automatically;
+// 2+ require --fsid), falling back to the latest pointer.
 func resolveTarget(stateDir, fsid, manifestPath string) (*runstate.Layout, error) {
 	switch {
 	case fsid != "":
@@ -125,12 +147,90 @@ func resolveTarget(stateDir, fsid, manifestPath string) (*runstate.Layout, error
 		}
 		return runstate.NewLayout(stateDir, parsed.TargetFSID), nil
 	default:
-		latest, err := runstate.ReadLatest(stateDir)
-		if err != nil {
-			return nil, fmt.Errorf("no target specified and no recent run found (use --fsid or -f): %w", err)
-		}
-		return runstate.NewLayout(stateDir, latest), nil
+		return resolveDefaultTarget(stateDir)
 	}
+}
+
+// resolveDefaultTarget selects the target FSID when none was given: a single discovered cluster is
+// used directly; 2+ fail fast with the same disambiguation error as apply/plan, listing all FSIDs;
+// if discovery finds none it falls back to the most-recent-run pointer.
+func resolveDefaultTarget(stateDir string) (*runstate.Layout, error) {
+	clusters, err := discoverClustersForStatus(stateDir)
+	if err == nil && len(clusters) > 0 {
+		if len(clusters) == 1 {
+			return runstate.NewLayout(stateDir, clusters[0].FSID), nil
+		}
+		return nil, fmt.Errorf("multiple local Ceph clusters found (%s); pass --fsid <uuid> to choose one",
+			strings.Join(discovery.FSIDs(clusters), ", "))
+	}
+	latest, err := runstate.ReadLatest(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("no target specified and no recent run found (use --fsid or -f): %w", err)
+	}
+	return runstate.NewLayout(stateDir, latest), nil
+}
+
+// loadStatusSnapshot loads the run snapshot for a target. When no state.json exists but the FSID is
+// an externally bootstrapped cluster, it synthesizes a read-only snapshot (writing nothing) instead
+// of failing, so status reports the external cluster using the identical state/stage schema.
+func loadStatusSnapshot(layout *runstate.Layout, stateDir string, eventsN int) (*runstate.Snapshot, error) {
+	snapshot, err := runstate.LoadSnapshot(layout, eventsN)
+	if err == nil {
+		return snapshot, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if cluster, found := findDiscoveredCluster(stateDir, layout.FSID); found {
+		return synthesizeExternalSnapshot(layout, cluster), nil
+	}
+	return nil, err
+}
+
+// findDiscoveredCluster returns the discovered cluster matching fsid, if any.
+func findDiscoveredCluster(stateDir, fsid string) (discovery.DiscoveredCluster, bool) {
+	clusters, err := discoverClustersForStatus(stateDir)
+	if err != nil {
+		return discovery.DiscoveredCluster{}, false
+	}
+	normalized := manifest.NormalizeFSID(fsid)
+	for _, cluster := range clusters {
+		if cluster.FSID == normalized {
+			return cluster, true
+		}
+	}
+	return discovery.DiscoveredCluster{}, false
+}
+
+// synthesizeExternalSnapshot builds an in-memory, read-only snapshot for an externally bootstrapped
+// cluster that cephdecl has not applied to yet. It writes nothing to disk: cephdecl stages are
+// marked skipped with concise reasons, and the overall status reflects live reachability (succeeded
+// when the cluster answers and its FSID matches, failed with the connection error otherwise).
+func synthesizeExternalSnapshot(layout *runstate.Layout, cluster discovery.DiscoveredCluster) *runstate.Snapshot {
+	stageNames := baseStages
+	state := runstate.NewState("", cluster.FSID, 0, "", cluster.ConfigPath, cluster.KeyringPath,
+		stageNames, externalStageSummaries(stageNames))
+	if err := verifyExternalClusterReachable(cluster.FSID, cluster.ConfigPath, cluster.KeyringPath); err != nil {
+		state.Status = runstate.StatusFailed
+		state.Error = fmt.Sprintf("cluster unreachable or FSID mismatch: %v", err)
+	} else {
+		state.Status = runstate.StatusSucceeded
+	}
+	return &runstate.Snapshot{Layout: layout, State: state}
+}
+
+// externalStageSummaries marks every pipeline stage skipped with a concise, existing-style reason
+// for an externally bootstrapped cluster with no cephdecl run yet.
+func externalStageSummaries(stageNames []string) map[string]string {
+	summaries := make(map[string]string, len(stageNames))
+	for _, name := range stageNames {
+		if name == "bootstrap" {
+			summaries[name] = "cluster already exists (externally bootstrapped)"
+			continue
+		}
+		summaries[name] = "no cephdecl apply has run on this cluster"
+	}
+	return summaries
 }
 
 // --- live RADOS enrichment ---
@@ -503,7 +603,7 @@ func seekToTail(file *os.File, lines int) error {
 
 // --- watch ---
 
-func watchStatus(layout *runstate.Layout, eventsN int, verbose bool) error {
+func watchStatus(layout *runstate.Layout, stateDir string, eventsN int, verbose bool) error {
 	interactive := term.IsTerminal(int(os.Stdout.Fd()))
 	var actor *liveActor
 	defer func() {
@@ -514,7 +614,7 @@ func watchStatus(layout *runstate.Layout, eventsN int, verbose bool) error {
 
 	lastSignature := ""
 	for {
-		snapshot, err := runstate.LoadSnapshot(layout, eventsN)
+		snapshot, err := loadStatusSnapshot(layout, stateDir, eventsN)
 		if err != nil {
 			return err
 		}
@@ -568,8 +668,8 @@ func watchSignature(snapshot *runstate.Snapshot) string {
 
 // --- JSON ---
 
-func printJSONStatus(layout *runstate.Layout, eventsN int) error {
-	snapshot, err := runstate.LoadSnapshot(layout, eventsN)
+func printJSONStatus(layout *runstate.Layout, stateDir string, eventsN int) error {
+	snapshot, err := loadStatusSnapshot(layout, stateDir, eventsN)
 	if err != nil {
 		return err
 	}

@@ -64,6 +64,10 @@ func runPlan(args []string) error {
 		return err
 	}
 
+	// Resolve config/keyring so an externally bootstrapped cluster connects seamlessly (same rule
+	// as apply): explicit flags win, otherwise discovery picks /etc/ceph or /var/lib/ceph/<fsid>.
+	resolvedConfigPath, resolvedKeyringPath := resolveConnectionPaths(flags, fsid, *configPath, *keyringPath)
+
 	registry := resourceRegistry()
 	if err := registry.Validate(parsedManifest.Resources, parsedManifest); err != nil {
 		return err
@@ -78,7 +82,7 @@ func runPlan(args []string) error {
 		Registry:           registry,
 		DiscoverLocalFSIDs: discoverLocalClusterFSIDs,
 		Connect: func() (clients.ClusterClient, error) {
-			return clients.NewRADOSClusterClient(*configPath, *keyringPath, "admin")
+			return clients.NewRADOSClusterClient(resolvedConfigPath, resolvedKeyringPath, "admin")
 		},
 	})
 	if err != nil {

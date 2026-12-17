@@ -90,6 +90,47 @@ when compact output folded detail away, and the "No changes were made." read-onl
 `--json` serializer emits the full `Result` (items, summary, breakdown). Secret hygiene is identical
 to `apply`: no key material appears in any item, detail, or error.
 
+## Local cluster discovery (`internal/discovery/`)
+
+`cephdecl` works the same whether a cluster was bootstrapped by `cephdecl apply` or externally
+(`cephadm bootstrap`, `cephadm-ansible`, etc.). A single read-only, CGO-free package,
+`internal/discovery`, is the one place that finds local clusters by **filesystem inspection only** —
+it never shells out to `cephadm` or opens a RADOS connection. All three commands share it, so a
+cluster cephdecl has never touched is recognised with no new flags, toggles, or `--json` fields.
+
+`Discover(Options)` merges three sources into a deduplicated, FSID-sorted `[]DiscoveredCluster`
+(`FSID`, `HasRunState`, resolved `ConfigPath`, `KeyringPath`); roots are injectable for offline tests:
+
+- **cephdecl run state** — `<state-dir>/runs/<uuid>/state.json` (UUID-validated); sets `HasRunState`.
+- **cephadm data dir** — UUID-named directories under `/var/lib/ceph/<uuid>` that carry cluster
+  content (a daemon subdirectory or a `config`/`keyring` file). Non-UUID siblings (`crash`, `tmp`,
+  `bootstrap-osd`, …) and empty leftover UUID dirs are ignored.
+- **cluster config** — the `fsid` declared in `/etc/ceph/ceph.conf` (`[global]` or top-level only;
+  `#`/`;` comments and other sections are skipped).
+
+`ResolveConnection(fsid, Options)` picks the config/keyring for `librados`: it uses
+`/etc/ceph/ceph.conf` when that file's FSID matches the target (or declares none, so there is no
+conflict), otherwise falls back to `/var/lib/ceph/<fsid>/config` (and the sibling `keyring`). The
+live FSID is still verified against the target before any specs are applied — discovery only locates
+candidates; it never relaxes the identity guard.
+
+Wiring, with no behavioural or schema change to the commands:
+
+- **`apply` / `plan`** resolve a Day-2 target FSID from discovery when none is given (a single local
+  cluster is selected; 2+ fail fast asking for `--fsid`), and resolve connection paths via
+  `ResolveConnection` unless `--config` / `--keyring` were set explicitly.
+- **`status`** with no `--fsid` selects the one discovered cluster (2+ → the same disambiguation
+  error). For an externally bootstrapped cluster with no `state.json` yet, it **synthesizes an
+  in-memory snapshot** (writing nothing): bootstrap is marked skipped ("cluster already exists
+  (externally bootstrapped)"), the remaining stages skipped ("no cephdecl apply has run on this
+  cluster"), and overall status reflects a live reachability probe (succeeded when the cluster
+  answers and its FSID matches, failed otherwise). The state/stage/`--json` schema is identical to a
+  real run, and once `cephdecl apply` has run on the cluster its persisted `state.json` takes
+  precedence over synthesis.
+
+`internal/bootstrap` reuses the same package (`discovery.CephDataDirFSIDs`) for its idempotent
+"is this cluster already here?" check, so there is a single discovery implementation.
+
 ## Concurrency & persistence (`internal/runstate/`)
 
 `runstate` is deliberately CGO-free (no `go-ceph`) so it is fast and trivially unit-testable.

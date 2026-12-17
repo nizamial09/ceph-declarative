@@ -6,11 +6,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/nizamial09/ceph-declarative/internal/clients"
+	"github.com/nizamial09/ceph-declarative/internal/discovery"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 	"github.com/nizamial09/ceph-declarative/internal/ui"
 )
@@ -183,40 +183,18 @@ func (bootstrapper *Bootstrapper) discoverLocalMonitorFSIDs() ([]string, error) 
 	return DiscoverLocalClusterFSIDsIn(dataDir)
 }
 
-// DiscoverLocalClusterFSIDs returns the FSIDs of Ceph clusters with a monitor on this host, using
-// the standard data directory. It is the source of truth for selecting a Day-2 target when no
-// ClusterSpec, --fsid, or ClusterRef pins one. A missing data directory yields an empty slice.
+// DiscoverLocalClusterFSIDs returns the FSIDs of Ceph clusters present under the standard host data
+// directory. It is the source of truth for selecting a Day-2 target when no ClusterSpec, --fsid, or
+// ClusterRef pins one. A missing data directory yields an empty slice.
 func DiscoverLocalClusterFSIDs() ([]string, error) {
 	return DiscoverLocalClusterFSIDsIn(defaultCephDataDir)
 }
 
-// DiscoverLocalClusterFSIDsIn scans dataDir for FSID-named directories containing a monitor and
-// returns their names in lexical order. Exposed with an explicit directory so it is unit-testable.
+// DiscoverLocalClusterFSIDsIn returns the FSIDs of UUID-named, non-empty cluster directories under
+// dataDir, delegating to the shared read-only discovery helper so all cluster-existence checks use
+// one implementation. Exposed with an explicit directory so it is unit-testable.
 func DiscoverLocalClusterFSIDsIn(dataDir string) ([]string, error) {
-	entries, err := os.ReadDir(dataDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-
-	var discoveredFSIDs []string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		monitorMatches, err := filepath.Glob(filepath.Join(dataDir, entry.Name(), "mon.*"))
-		if err != nil {
-			return nil, err
-		}
-		if len(monitorMatches) > 0 {
-			discoveredFSIDs = append(discoveredFSIDs, entry.Name())
-		}
-	}
-
-	sort.Strings(discoveredFSIDs)
-	return discoveredFSIDs, nil
+	return discovery.CephDataDirFSIDs(dataDir)
 }
 
 func (bootstrapper *Bootstrapper) buildCephadmBootstrapArgs(

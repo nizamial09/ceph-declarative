@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nizamial09/ceph-declarative/internal/bootstrap"
+	"github.com/nizamial09/ceph-declarative/internal/discovery"
 	"github.com/nizamial09/ceph-declarative/internal/manifest"
 	"github.com/nizamial09/ceph-declarative/internal/runstate"
 	"github.com/nizamial09/ceph-declarative/internal/ui"
@@ -62,8 +62,16 @@ func (c applyConfig) workerArgs() []string {
 	return args
 }
 
-// discoverLocalClusterFSIDs is the source for Day-2 FSID auto-detection; overridable in tests.
-var discoverLocalClusterFSIDs = bootstrap.DiscoverLocalClusterFSIDs
+// discoverLocalClusterFSIDs is the source for Day-2 FSID auto-detection; overridable in tests. It
+// uses the unified read-only discovery so externally bootstrapped clusters (cephadm,
+// cephadm-ansible) are recognized identically to cephdecl-created ones.
+var discoverLocalClusterFSIDs = func() ([]string, error) {
+	clusters, err := discovery.Discover(discovery.Options{StateDir: runstate.DefaultRoot})
+	if err != nil {
+		return nil, err
+	}
+	return discovery.FSIDs(clusters), nil
+}
 
 const workerSubcommand = "__worker"
 
@@ -136,6 +144,11 @@ func runApply(args []string) error {
 		return err
 	}
 
+	// Resolve the config/keyring for this FSID so an externally bootstrapped cluster (whose config
+	// may live under /var/lib/ceph/<fsid>/config rather than /etc/ceph) connects seamlessly. An
+	// explicit --config/--keyring always wins; otherwise discovery picks the right paths.
+	resolvedConfigPath, resolvedKeyringPath := resolveConnectionPaths(flags, fsid, *configPath, *keyringPath)
+
 	// Reject resource kinds no provider recognizes, and let each provider validate its own
 	// resources, before detaching a worker.
 	if err := resourceRegistry().Validate(parsedManifest.Resources, parsedManifest); err != nil {
@@ -176,8 +189,8 @@ func runApply(args []string) error {
 
 	cfg := applyConfig{
 		manifestPaths: absManifestPaths,
-		configPath:    *configPath,
-		keyringPath:   *keyringPath,
+		configPath:    resolvedConfigPath,
+		keyringPath:   resolvedKeyringPath,
 		stateDir:      *stateDir,
 		fsid:          fsid,
 		runID:         generateRunID(),
@@ -322,6 +335,34 @@ func manifestIsEmpty(parsedManifest *manifest.ParsedManifest) bool {
 		len(parsedManifest.HostSpecs) == 0 &&
 		len(parsedManifest.ServiceSpecs) == 0 &&
 		len(parsedManifest.Resources) == 0
+}
+
+// resolveConnectionPaths returns the config and admin keyring paths to connect to the target FSID.
+// An explicitly-set --config/--keyring always takes precedence; otherwise the unified discovery
+// resolves them (preferring a matching /etc/ceph/ceph.conf, falling back to
+// /var/lib/ceph/<fsid>/config), and a non-empty discovered path replaces the default.
+func resolveConnectionPaths(flags *flag.FlagSet, fsid, configPath, keyringPath string) (string, string) {
+	configSet, keyringSet := false, false
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "config":
+			configSet = true
+		case "keyring":
+			keyringSet = true
+		}
+	})
+	if configSet && keyringSet {
+		return configPath, keyringPath
+	}
+
+	discoveredConfig, discoveredKeyring := discovery.ResolveConnection(fsid, discovery.Options{})
+	if !configSet && discoveredConfig != "" {
+		configPath = discoveredConfig
+	}
+	if !keyringSet && discoveredKeyring != "" {
+		keyringPath = discoveredKeyring
+	}
+	return configPath, keyringPath
 }
 
 // resolveTargetFSID determines the FSID this apply targets, reconciling the explicit --fsid flag,
